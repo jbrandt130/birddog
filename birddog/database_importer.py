@@ -22,6 +22,7 @@ from birddog.abstract_database import FailedIO, InvalidFieldValue
 from birddog.log import get_logger
 from birddog.utility import UKR_TO_LAT
 
+DOC_WITHOUT_PAGE_MSG = "Document without a page"
 
 def retry_on_transient_error(func, *args, max_retries=3, base_delay=2.0, max_delay=15.0, **kwargs):
     """
@@ -501,6 +502,44 @@ def get_cell_value(cell, capitalized=False) -> str:
     return value
 
 
+_MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+_DATE_TOKEN_RE = re.compile(r"y+|m+|d+|[^ymd]+")
+
+
+def displayed_date(value, number_format: str | None) -> str:
+    """The text Excel shows for a date cell. Typing "Mar 2026" into a cell makes
+    it a date formatted "mmm yyyy"; str() of the value would give
+    "2026-03-01 00:00:00" instead. Formats with time or other codes we don't
+    render fall back to the plain date."""
+    fmt = (number_format or "").split(";")[0].lower().replace("\\", "").replace('"', "")
+    if not fmt or fmt == "general" or re.search(r"[hs]|am/pm|\[", fmt):
+        return value.strftime("%Y-%m-%d")
+    parts = []
+    for token in _DATE_TOKEN_RE.findall(fmt):
+        if token[0] == "y":
+            parts.append(f"{value.year:04d}" if len(token) > 2 else f"{value.year % 100:02d}")
+        elif token[0] == "m":
+            if len(token) >= 4:
+                parts.append(value.strftime("%B"))
+            elif len(token) == 3:
+                parts.append(_MONTH_ABBR[value.month - 1])
+            else:
+                parts.append(f"{value.month:02d}" if len(token) == 2 else str(value.month))
+        elif token[0] == "d":
+            parts.append(f"{value.day:02d}" if len(token) == 2 else str(value.day))
+        else:
+            parts.append(token)
+    return "".join(parts).strip()
+
+
+def get_cell_display_text(cell) -> str:
+    """Cell text as shown in the spreadsheet: dates in their display format,
+    everything else as get_cell_value."""
+    if isinstance(cell.value, datetime):
+        return displayed_date(cell.value, cell.number_format)
+    return get_cell_value(cell)
+
+
 def parse_http_list(s: str):
     # separators - comma, semicolon, and "and" with optional spaces before/after
     # we exclude commas that are followed by an underscore, because that is what we have in cell 'B4', sheet 'fund 315',
@@ -583,26 +622,28 @@ def get_doc_links(ws, cell_addr: str, import_message: str, archive_unit_link: st
     ar2 = 'Архів:'
     # we compare the strings up to replacement of ar1 with ar2
     archive_unit_link_replaced = canonical_wiki_url(archive_unit_link.rstrip(" /").replace(ar1, ar2))
-#    if isinstance(cell_links, str) and cell_links.replace(ar1, ar2) == archive_unit_link_replaced:
-#        return modified_import_message, cell_links
 
     # a red link (page or file not created yet) is judged by its bare url; the
     # marker stays on the returned links so the document records can use it
     archive_unit_link_replaced = is_url_redlinked(archive_unit_link_replaced)[1]
 
+    doc_without_page = DOC_WITHOUT_PAGE_MSG in modified_import_message
     real_doc = True
+    doc_page_links_coincide = False
     if isinstance(cell_links, list) and len(cell_links) == 1:
         cell_link_replaced = is_url_redlinked(cell_links[0])[1].rstrip(" /").replace(ar1, ar2)
-        if cell_link_replaced in archive_unit_link_replaced or archive_unit_link_replaced in cell_link_replaced:
-            if note_self_link:
+        doc_page_links_coincide = (cell_link_replaced in archive_unit_link_replaced or
+                                   archive_unit_link_replaced in cell_link_replaced)
+        if not doc_without_page:
+            real_doc = string_ends_with_file_ext(cell_link_replaced)
+            if note_self_link and doc_page_links_coincide and not real_doc:
                 mess = (f"file link in cell '{cell_addr}', sheet '{ws.title}' is the page itself, "
                         "not a file")
                 modified_import_message = add_to_message(modified_import_message, mess)
                 _logger.warning(mess)
-            return modified_import_message, cell_links
-        real_doc = string_ends_with_file_ext(cell_link_replaced)
+                return modified_import_message, cell_links
 
-    if not real_doc:
+    if not real_doc and not doc_page_links_coincide:
         mess = (f" Link {cell_links} in cell '{cell_addr}', sheet '{ws.title}' "
                 f"differs from the page url {archive_unit_link}")
         modified_import_message = add_to_message(modified_import_message, mess)
@@ -653,6 +694,9 @@ def doc_link_availability(doc_link: str, page_url: str, page_availability: str |
     return naked_link, page_availability
 
 
+_UNLINKED_COMMENT_RE = re.compile(r"^unlinked\b|\bunlinked\W*$")
+
+
 def check_redlink(page: dict) -> dict:
     availability = normalize_availability_value(page.get("availability", "linked"))
     url = page["url"]
@@ -667,10 +711,12 @@ def check_redlink(page: dict) -> dict:
     # process code) is deliberately left without a page. The page dicts carry
     # these as "comments" and "OLD_process_code". The word may come with a
     # reason ("unlinked - unnecessary description file", "unnecessary
-    # description file - unlinked"), so any comment containing it counts.
-    comments = (page.get("comments") or "").lower()
+    # description file - unlinked"), so a comment starting or ending with it
+    # counts. One merely mentioning it ("linked to page with 2 unlinked
+    # opuses") does not.
+    comments = (page.get("comments") or "").strip().lower()
     if availability != "unlinked" and not page.get("OLD_process_code") \
-            and re.search(r"\bunlinked\b", comments):
+            and _UNLINKED_COMMENT_RE.search(comments):
         _logger.info(f"Availability changed from {availability} to 'unlinked' for {page.get("title", "")}")
         availability = "unlinked"
 
@@ -689,13 +735,27 @@ def delete_part_between_hyphen_and_slash(s: str) -> str:
         part_after_slash = '/' + s.split("/", 1)[1]
 
     # Get part before first hyphen from the part before the slash
-    if "-" not in part_before_slash:
-        result = s
-    else:
+    result = s #default
+    if "-" in part_before_slash:
         part_before_hyphen = part_before_slash.split("-", 1)[0]
-        result = part_before_hyphen + part_after_slash
+        if len(part_before_hyphen) + 2 == len(part_before_slash):
+            # in other words, between the hyphen and the slash there is ony 1 symbol
+            result = part_before_hyphen + part_after_slash
 
     return result
+
+
+PARENT_LIST_LABEL = "[parent list]"
+NO_FILE_LINK_MSG = "no file link; curated values kept on a self-link record"
+
+
+def merge_descriptions(sheet_description: str, list_description: str | None) -> str:
+    """OLD_description of a fund or opus page described both in its own sheet
+    (A2) and in its parent's list: the sheet text, then the list text when it
+    says something else."""
+    if not list_description or " ".join(list_description.split()) == " ".join(sheet_description.split()):
+        return sheet_description
+    return f"{sheet_description}\n{PARENT_LIST_LABEL} {list_description}"
 
 
 def add_page(page: dict, page_table: list[dict], update_existing_page: bool) -> None:
@@ -715,6 +775,8 @@ def add_page(page: dict, page_table: list[dict], update_existing_page: bool) -> 
     page["domain"] = domain_from_url(url)
     page["last_imported"] = str(utc_now_dt().replace(microsecond=0))
     page["label"] = delete_part_between_hyphen_and_slash(page["label"])
+    # the spreadsheet description, kept when the updater refreshes description from the wiki
+    page["OLD_description"] = page.get("description") or None
 
     if update_existing_page:
         # look for a page with this URL
@@ -739,12 +801,11 @@ def add_page(page: dict, page_table: list[dict], update_existing_page: bool) -> 
                 existing_page["doc_links"] = doc_links
             description = page["description"]
             if description:
+                # the sheet's own description (A2) wins over the parent list's
+                # one; when they differ OLD_description keeps both
                 existing_description = existing_page.get("description", "")
-                if existing_description and len(description) > len(existing_description):
-                    mess = f"Description changed from '{existing_description}' to '{description}'"
-                    existing_page["import_message"] = add_to_message(existing_page["import_message"], mess)
-                    existing_page["description"] = description
-                        
+                existing_page["description"] = description
+                existing_page["OLD_description"] = merge_descriptions(description, existing_description)
             return
 
     page_table.append(page)
@@ -1059,11 +1120,11 @@ def get_url_and_parent_title(ws, wiki_spreadsheet, archive_unit_name, archive_cy
                                                         f"{link_cell.value}")
 
     if wiki_spreadsheet:
-        title, latin_title = get_page_title_from_link(parent_title_cell, wiki_spreadsheet,
+        title, _ = get_page_title_from_link(parent_title_cell, wiki_spreadsheet,
                                                       archive_cyrillic_unit_name, archive_unit_name)
     else:
         title = archive_cyrillic_unit_name
-        latin_title = archive_unit_name
+    latin_title = archive_unit_name
 
     if import_message != "":
         _logger.warning(import_message)
@@ -1206,11 +1267,29 @@ def title_cell_val_identical(title: str, cell_val: str, num_parts: int, inconsis
     return identical, modified_title
 
 
+def remove_first_hyphen_letter(text: str) -> str:
+    first_hyphen = text.find("-")
+    first_slash = text.find("/")
+
+    # If there is a slash and it appears before the first hyphen, return original
+    if first_slash != -1 and first_slash < first_hyphen:
+        return text
+
+    # Look for a hyphen followed by a letter, then a slash or hyphen
+    match = re.search(r"-[a-zA-Z](?=[/-])", text)
+
+    # Modify only if the match is at the very first hyphen
+    if match and match.start() == first_hyphen:
+        return text[: match.start()] + text[match.end() :]
+
+    return text
+
+
 def general_page_label(latin_title, cyrillic_title, wiki_spreadsheet):
     if wiki_spreadsheet:
         return page_label(cyrillic_title)
     else:
-        return latin_title
+        return remove_first_hyphen_letter(latin_title)
 
 
 def check_url_sanity(additional_column: bool, url: str, import_message: str, wiki_spreadsheet, necessary_parts,
@@ -1258,7 +1337,7 @@ def get_language(ws, cell_address, import_message):
         language = None
     return language, import_message
 
-def normalize_availability_value(val: str) -> str:
+def normalize_availability_value(val: str) -> str | None:
     if "no link" == val:
         val = "unlinked"
     return val or None  # a blank cell is no value, not "" (an invalid select value)
@@ -1573,7 +1652,7 @@ def process_fund_sheet(ws, wiki_spreadsheet, archive_url, archive_name, fund_id,
                 availability = "unlinked"
                 _logger.warning(f"Opus {get_cell_value(opus_num_cell)} in sheet='{ws.title}', "
                                 f"row={r} has no page but has a document")
-                curr_import_message = "Document without a page"
+                curr_import_message = DOC_WITHOUT_PAGE_MSG
             title, latin_title = get_page_title_from_link(cell_to_use, wiki_spreadsheet, fund_cyrillic_name, fund_name)
             if not title:
                 _logger.warning(f"cannot determine page title: sheet='{ws.title}', row={r}  - skipping")
@@ -1655,7 +1734,8 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
     for r in range(hdr_row + 1, ws.max_row + 1):
         case_num_cell_addr = f"{case_num_col}{r}"
         case_num_cell = ws[case_num_cell_addr]
-        case_descr_cell = ws[f"{chr(ord(case_num_col) + 1)}{r}"]
+        case_descr_cell_addr = f"{chr(ord(case_num_col) + 1)}{r}"
+        case_descr_cell = ws[case_descr_cell_addr]
         case_amount_cell = ws[f"{case_amount_column}{r}"]
         if is_totals_row(case_amount_cell, ws[f"B{r}"]):
             break
@@ -1687,6 +1767,7 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
         if raw_url == "":
             # no link found - cannot proceed
             continue
+        cell_addr_for_msg = case_num_cell_addr
         if not in_first_cell and case_amount_column != case_num_col:
             case_amount_cell = ws[f"{case_amount_column}{r}"]
             if case_amount_cell.hyperlink is not None:
@@ -1696,6 +1777,7 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
                 raw_url = unquote(hyperlink.target.strip())
                 in_first_cell = True
         if not in_first_cell:
+            cell_addr_for_msg = case_descr_cell_addr
             if additional_column:
                 curr_import_message = "Other case numbering"
             else:
@@ -1744,7 +1826,7 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
             else:
                 language, curr_import_message = get_language(ws, f"{chr(comments_col + 8)}{r}", curr_import_message)
                 add_case_page(additional_column, possible_hyphen_in_case_num,
-                    case_num_cell, case_num_cell_addr, case_num_col, change_date,
+                    case_num_cell, cell_addr_for_msg, case_num_col, change_date,
                     comments_col, curr_import_message, curr_source_type, fund_name, label, level, opus_name,
                     opus_title, opus_url, page_table, r, raw_url, timestamp, title, wiki_spreadsheet, ws, language)
 
@@ -1800,19 +1882,34 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
         process_code_col_offs = process_code_col_offs + 1
 
     filename = combine_cell_value(ws[file_name_cell_addr1], ws[file_name_cell_addr2])
+    curated_filename = filename
     root_label = get_root_label(label)
     if not filename:
         filename = label.lstrip("/").replace("/", "-")
 
     process_code = get_cell_value(ws[f"{chr(ord(case_num_col) + process_code_col_offs)}{r}"], True)  # F
     process_code, curr_import_message = normalize_process_code(process_code, curr_import_message)
-    when_transcribed = ws[when_transcribed_cell_addr].value
-    when_transcribed = str(when_transcribed) if when_transcribed else ""
+    # stored as the text the sheet shows ("Mar 2026"), not as a date
+    when_transcribed = get_cell_display_text(ws[when_transcribed_cell_addr])
     doc_type = get_cell_value(ws[f"{chr(ord(case_num_col) + doc_type_col_offs)}{r}"], True)  # D
     doc_type = normalize_doc_type(doc_type)
+    description_cell_addr = f"{chr(ord(case_num_col) + description_col_offs)}{r}"
     curr_import_message, doc_links = get_doc_links(
-        ws, f"{chr(ord(case_num_col) + description_col_offs)}{r}", curr_import_message, raw_url,
-        note_self_link=True)
+        ws, description_cell_addr, curr_import_message, raw_url, note_self_link=True)
+    content_code = get_cell_value(ws[f"{chr(ord(case_num_col) + content_code_col_offs)}{r}"], True)  # E
+    comments = get_cell_value(ws[comments_cell_addr])
+    processor = combine_cell_value(ws[processor_cell_addr1], ws[processor_cell_addr2])
+    pages_processed = get_cell_int_value(ws[pages_processed_cell_addr1]) + \
+        get_cell_int_value(ws[pages_processed_cell_addr2])
+
+    if not doc_links and any((doc_type, content_code, process_code, comments, curated_filename,
+                              processor, pages_processed, when_transcribed, language)):
+        # no file yet, but the row holds the team's work (columns D..O): keep it
+        # on a self-link record, which the updater copies onto the page's file
+        # once the wiki links one (see DatabaseUpdater._propagate_kept_doc_curation)
+        doc_links = [canonical_wiki_url(raw_url)]
+        curr_import_message = add_to_message(
+            curr_import_message, f"{NO_FILE_LINK_MSG} in cell '{description_cell_addr}', sheet '{ws.title}'")
 
     add_page({
         "title": title,
@@ -1830,15 +1927,14 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
         "parent_url": opus_url,
         "doc_links": doc_links,  # B
         "OLD_doc_type": doc_type,  
-        "OLD_content_code": get_cell_value(ws[f"{chr(ord(case_num_col) + content_code_col_offs)}{r}"], True),  # E
+        "OLD_content_code": content_code,  # E
         "OLD_process_code": process_code,
         "import_message": curr_import_message,
         # the columns for the following cells are not fixed
-        "comments": get_cell_value(ws[comments_cell_addr]),
+        "comments": comments,
         "filename": filename,
-        "processor": combine_cell_value(ws[processor_cell_addr1], ws[processor_cell_addr2]),
-        "pages_processed": get_cell_int_value(ws[pages_processed_cell_addr1]) +
-                           get_cell_int_value(ws[pages_processed_cell_addr2]),
+        "processor": processor,
+        "pages_processed": pages_processed,
         "when_transcribed": when_transcribed,
         "language": language,
     }, page_table, False)
@@ -1872,7 +1968,7 @@ OLD_DOC_TYPE_MAP = {
 
 OLD_PROCESS_CODE_MAP = {
     "C1": "check",
-    "C2": "check",
+    "C2": "postpone",
     "P1": "save",
     "P2": "save",
     "C3": "save",   # also flagged as an anomaly, see OLD_PROCESS_CODE_ANOMALIES
@@ -1916,8 +2012,8 @@ def new_codes_from_old(doc_payload: dict) -> dict:
     the payload, as None when the old code has no equivalent, so a re-import
     clears a value set since the last import (the spreadsheet is the source).
     An old process code listed in OLD_PROCESS_CODE_ANOMALIES also sets anomaly
-    and anomaly_comment; other codes leave those fields alone. save_status goes
-    with process_code: "externally_indexed" for a "save" document with a
+    and anomaly_comment; other codes leave those fields alone. index_process_type
+    goes with process_code: "externally_indexed" for a "save" document with a
     when_transcribed value, otherwise blank."""
     result = {}
     if "OLD_doc_type" in doc_payload:
@@ -1926,14 +2022,19 @@ def new_codes_from_old(doc_payload: dict) -> dict:
         old_code = doc_payload["OLD_process_code"]
         result["process_code"] = map_old_process_code(old_code)
         transcribed = str(doc_payload.get("when_transcribed") or "").strip()
-        result["save_status"] = (_EXTERNALLY_INDEXED
-                                 if result["process_code"] == "save" and transcribed else None)
+        result["index_process_type"] = (_EXTERNALLY_INDEXED
+                                        if result["process_code"] == "save" and transcribed else None)
         anomaly = OLD_PROCESS_CODE_ANOMALIES.get(str(old_code or "").strip().upper())
         if anomaly:
             result["anomaly"] = True
             result["anomaly_comment"] = anomaly
     return result
 
+def slice_at_second_hyphen(text: str) -> str:
+    parts = text.split("-")
+    if len(parts) >= 3:
+        return "-".join(parts[:2])
+    return text
 
 def process_worksheets(worksheets, wiki_spreadsheet: bool, archive_name: str,
                        archive_cyrillic_name: str, page_table=None):
@@ -2050,6 +2151,10 @@ def import_spreadsheet(sw_filepath, actually_write=True):
         else:
             _logger.error(f"Spreadsheet file name {file_name} contains neither 'wiki' nor 'archive'")
             return
+
+        #the file name may contain suffixes like "-general" or "-fund280"
+        archive_name = slice_at_second_hyphen(archive_name)
+
         if wiki_spreadsheet:
             archive_cyrillic_name = archive_name  # default for wiki
         else:
@@ -2247,7 +2352,7 @@ def import_spreadsheet(sw_filepath, actually_write=True):
                 # is overwritten from the wiki by the updater's page lookups.
                 doc_payload: dict[str, Any] = {
                     "page_description": output_page["description"],
-                    "OLD_page_description": output_page["description"],
+                    "OLD_page_description": output_page.get("OLD_description") or output_page["description"],
                 }
 
                 for joint_field in doc_and_page_fields:
@@ -2351,8 +2456,8 @@ def process_dir(dir_path, actually_write=True):
 
 #testing
 if __name__ == "__main__":
-#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/Import2NewDB/UKR-RD-purchases-wiki-20260901.xlsx"
-    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DADO-archives-20261113.xlsx"
+    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DAKO-D-general-wiki-20261124.xlsx"
+#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/AGAD-wiki-20261022.xlsx"
     import_spreadsheet(filepath, True)
-#    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Import2NewDB"
+#    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
 #    process_dir(_dir_path)

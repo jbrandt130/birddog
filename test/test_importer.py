@@ -1,10 +1,15 @@
+import datetime
 import unittest
 
 from birddog.database_importer import (
+    add_case_page,
     add_page,
     canonical_wiki_url,
     check_redlink,
     commons_file_url_from_upload,
+    displayed_date,
+    get_cell_display_text,
+    merge_descriptions,
     doc_link_availability,
     get_doc_links,
     is_totals_row,
@@ -46,7 +51,7 @@ class TestMapOldDocType(unittest.TestCase):
 class TestMapOldProcessCode(unittest.TestCase):
     def test_mappings(self):
         self.assertEqual(map_old_process_code("C1"), "check")
-        self.assertEqual(map_old_process_code("C2"), "check")
+        self.assertEqual(map_old_process_code("C2"), "postpone")
         self.assertEqual(map_old_process_code("P1"), "save")
         self.assertEqual(map_old_process_code("P2"), "save")
         self.assertEqual(map_old_process_code("DP"), "duplicate")
@@ -66,19 +71,19 @@ class TestNewCodesFromOld(unittest.TestCase):
     def test_both_mapped(self):
         payload = {"OLD_doc_type": "V", "OLD_process_code": "DP"}
         self.assertEqual(new_codes_from_old(payload),
-                         {"doc_type": ["Vitals"], "process_code": "duplicate", "save_status": None})
+                         {"doc_type": ["Vitals"], "process_code": "duplicate", "index_process_type": None})
 
     def test_blank_results_clear_new_fields(self):
         payload = {"OLD_doc_type": "C", "OLD_process_code": "E"}
         self.assertEqual(new_codes_from_old(payload),
-                         {"doc_type": None, "process_code": None, "save_status": None})
+                         {"doc_type": None, "process_code": None, "index_process_type": None})
 
     def test_c3_is_save_with_anomaly(self):
         payload = {"OLD_doc_type": "V", "OLD_process_code": " c3\t"}
         self.assertEqual(new_codes_from_old(payload), {
             "doc_type": ["Vitals"],
             "process_code": "save",
-            "save_status": None,
+            "index_process_type": None,
             "anomaly": True,
             "anomaly_comment": "formerly C3 process code",
         })
@@ -90,23 +95,23 @@ class TestNewCodesFromOld(unittest.TestCase):
     def test_empty_old_values_clear_new_fields(self):
         payload = {"OLD_doc_type": None, "OLD_process_code": None}
         self.assertEqual(new_codes_from_old(payload),
-                         {"doc_type": None, "process_code": None, "save_status": None})
+                         {"doc_type": None, "process_code": None, "index_process_type": None})
 
     def test_save_with_when_transcribed_is_externally_indexed(self):
         for code in ("P1", "P2", "C3"):
             payload = {"OLD_process_code": code, "when_transcribed": "2019"}
-            self.assertEqual(new_codes_from_old(payload)["save_status"], "externally_indexed", code)
+            self.assertEqual(new_codes_from_old(payload)["index_process_type"], "externally_indexed", code)
 
-    def test_save_without_when_transcribed_leaves_save_status_blank(self):
+    def test_save_without_when_transcribed_leaves_index_process_type_blank(self):
         for transcribed in (None, "", "  "):
             payload = {"OLD_process_code": "P1", "when_transcribed": transcribed}
-            self.assertIsNone(new_codes_from_old(payload)["save_status"], transcribed)
-        self.assertIsNone(new_codes_from_old({"OLD_process_code": "P1"})["save_status"])
+            self.assertIsNone(new_codes_from_old(payload)["index_process_type"], transcribed)
+        self.assertIsNone(new_codes_from_old({"OLD_process_code": "P1"})["index_process_type"])
 
     def test_when_transcribed_only_counts_for_save(self):
         for code in ("C1", "DP", "NO", "FX", "E", None):
             payload = {"OLD_process_code": code, "when_transcribed": "2019"}
-            self.assertIsNone(new_codes_from_old(payload)["save_status"], code)
+            self.assertIsNone(new_codes_from_old(payload)["index_process_type"], code)
 
     def test_missing_old_fields(self):
         self.assertEqual(new_codes_from_old({"url": "https://x"}), {})
@@ -233,6 +238,14 @@ class TestCheckRedlinkUnlinkedComment(unittest.TestCase):
                         "unlinked, unnecessary description file", "unlinked [JB] assuming Jewish"):
             self.assertEqual(check_redlink(self._page(comment))["availability"], "unlinked", comment)
 
+    def test_comment_merely_mentioning_unlinked_does_not_count(self):
+        for comment in ("linked to page with 2 unlinked opuses", "has unlinked siblings"):
+            self.assertEqual(check_redlink(self._page(comment))["availability"], "redlinked", comment)
+
+    def test_unlinked_at_the_end_counts(self):
+        for comment in ("unnecessary; unlinked", "unnecessary, unlinked.", "unlinked. [JB] assuming non-Jewish"):
+            self.assertEqual(check_redlink(self._page(comment))["availability"], "unlinked", comment)
+
     def test_other_comments_keep_redlinked(self):
         for comment in (None, "", "unnecessary description file", "File link is no good", "relinked later"):
             self.assertEqual(check_redlink(self._page(comment))["availability"], "redlinked", comment)
@@ -318,6 +331,91 @@ class TestCaseSelfLinkNote(unittest.TestCase):
         with self.assertNoLogs("birddog.log", level="WARNING"):
             message, _ = get_doc_links(ws, "B7", "", _CASE)
         self.assertEqual(message, "")
+
+
+
+class TestDisplayedDate(unittest.TestCase):
+    def test_formats(self):
+        d = datetime.datetime(2026, 3, 1)
+        self.assertEqual(displayed_date(d, "mmm yyyy"), "Mar 2026")
+        self.assertEqual(displayed_date(d, "d mmm yyyy"), "1 Mar 2026")
+        self.assertEqual(displayed_date(d, "dd.mm.yyyy"), "01.03.2026")
+        self.assertEqual(displayed_date(d, "mmmm yyyy"), "March 2026")
+        self.assertEqual(displayed_date(d, "General"), "2026-03-01")
+        self.assertEqual(displayed_date(d, "yyyy-mm-dd h:mm"), "2026-03-01")
+
+    def test_cell_display_text(self):
+        class Cell:
+            def __init__(self, value, number_format="General"):
+                self.value, self.number_format = value, number_format
+        self.assertEqual(get_cell_display_text(Cell(datetime.datetime(2025, 9, 1), "mmm yyyy")), "Sep 2025")
+        self.assertEqual(get_cell_display_text(Cell("Apr 2025")), "Apr 2025")
+        self.assertEqual(get_cell_display_text(Cell(2019.0)), "2019")
+        self.assertEqual(get_cell_display_text(Cell(None)), "")
+
+
+class TestSheetDescription(unittest.TestCase):
+    def _page(self, description):
+        return {"title": "ДАЧкО/5", "url": f"{_WS}/wiki/Архів:ДАЧкО/5", "label": "DACHKO/5",
+                "description": description, "comments": "", "doc_links": [], "import_message": ""}
+
+    def test_merge_descriptions(self):
+        self.assertEqual(merge_descriptions("A", None), "A")
+        self.assertEqual(merge_descriptions("A  b", "A b"), "A  b")
+        self.assertEqual(merge_descriptions("A", "B"), "A\n[parent list] B")
+
+    def test_sheet_a2_wins_and_old_description_keeps_both(self):
+        table = []
+        add_page(self._page("Civil registration books of Cherkasy region, Zolotonosha city"), table, False)
+        self.assertEqual(table[0]["OLD_description"],
+                         "Civil registration books of Cherkasy region, Zolotonosha city")
+        add_page(self._page("Civil registration books, Zolotonosha"), table, True)
+        self.assertEqual(len(table), 1)
+        self.assertEqual(table[0]["description"], "Civil registration books, Zolotonosha")
+        self.assertEqual(table[0]["OLD_description"],
+                         "Civil registration books, Zolotonosha\n"
+                         "[parent list] Civil registration books of Cherkasy region, Zolotonosha city")
+
+    def test_same_description_is_not_repeated(self):
+        table = []
+        add_page(self._page("Uman council"), table, False)
+        add_page(self._page("Uman council"), table, True)
+        self.assertEqual(table[0]["OLD_description"], "Uman council")
+
+
+class TestCaseRowWithoutFile(unittest.TestCase):
+    """A case row with no file link but values in D..O keeps them on a self-link record."""
+
+    def _row(self, **cells):
+        from openpyxl import Workbook
+        ws = Workbook().active
+        ws.title = "DACHKO 9-2"
+        ws["A7"] = 5.0
+        ws["B7"] = "Book of receipts"
+        for addr, value in cells.items():
+            ws[f"{addr}7"] = value
+        table = []
+        add_case_page(False, False, ws["A7"], "A7", "A", None, ord("G"), "", "wiki", "9",
+                      "DACHKO/9/2/5", "case", "2", "ДАЧкО/9/2", f"{_WS}/wiki/Архів:ДАЧкО/9/2",
+                      table, 7, f"{_WS}/w/index.php?title=Архів:ДАЧкО/9/2/5&{_RED}", None,
+                      "ДАЧкО/9/2/5", True, ws, None)
+        return table[0]
+
+    def test_curated_values_get_a_self_link_record(self):
+        page = self._row(D="V", F="C1", I="Gary")
+        self.assertEqual(page["doc_links"], [f"{_WS}/wiki/Архів:ДАЧкО/9/2/5?{_RED}"])
+        self.assertIn("no file link; curated values kept on a self-link record", page["import_message"])
+        self.assertEqual(page["OLD_process_code"], "C1")
+        url, availability = doc_link_availability(page["doc_links"][0], page["url"], page["availability"])
+        self.assertEqual((url, availability), (page["url"], "redlinked"))
+
+    def test_comment_alone_counts(self):
+        self.assertEqual(len(self._row(G="[JB] check later")["doc_links"]), 1)
+
+    def test_row_without_values_has_no_record(self):
+        page = self._row()
+        self.assertEqual(page["doc_links"], [])
+        self.assertNotIn("self-link record", page["import_message"])
 
 
 if __name__ == "__main__":
