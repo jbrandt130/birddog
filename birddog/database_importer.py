@@ -707,6 +707,19 @@ def delete_part_between_hyphen_and_slash(s: str) -> str:
     return result
 
 
+PARENT_LIST_LABEL = "[parent list]"
+NO_FILE_LINK_MSG = "no file link; curated values kept on a self-link record"
+
+
+def merge_descriptions(sheet_description: str, list_description: str | None) -> str:
+    """OLD_description of a fund or opus page described both in its own sheet
+    (A2) and in its parent's list: the sheet text, then the list text when it
+    says something else."""
+    if not list_description or " ".join(list_description.split()) == " ".join(sheet_description.split()):
+        return sheet_description
+    return f"{sheet_description}\n{PARENT_LIST_LABEL} {list_description}"
+
+
 def add_page(page: dict, page_table: list[dict], update_existing_page: bool) -> None:
     """Merge a page entry into the page_table by title.
     If update_existing_page is True and a page with the necessary URL already exists,
@@ -724,6 +737,8 @@ def add_page(page: dict, page_table: list[dict], update_existing_page: bool) -> 
     page["domain"] = domain_from_url(url)
     page["last_imported"] = str(utc_now_dt().replace(microsecond=0))
     page["label"] = delete_part_between_hyphen_and_slash(page["label"])
+    # the spreadsheet description, kept when the updater refreshes description from the wiki
+    page["OLD_description"] = page.get("description") or None
 
     if update_existing_page:
         # look for a page with this URL
@@ -748,12 +763,11 @@ def add_page(page: dict, page_table: list[dict], update_existing_page: bool) -> 
                 existing_page["doc_links"] = doc_links
             description = page["description"]
             if description:
+                # the sheet's own description (A2) wins over the parent list's
+                # one; when they differ OLD_description keeps both
                 existing_description = existing_page.get("description", "")
-                if existing_description and len(description) > len(existing_description):
-                    mess = f"Description changed from '{existing_description}' to '{description}'"
-                    existing_page["import_message"] = add_to_message(existing_page["import_message"], mess)
-                    existing_page["description"] = description
-                        
+                existing_page["description"] = description
+                existing_page["OLD_description"] = merge_descriptions(description, existing_description)
             return
 
     page_table.append(page)
@@ -1830,6 +1844,7 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
         process_code_col_offs = process_code_col_offs + 1
 
     filename = combine_cell_value(ws[file_name_cell_addr1], ws[file_name_cell_addr2])
+    curated_filename = filename
     root_label = get_root_label(label)
     if not filename:
         filename = label.lstrip("/").replace("/", "-")
@@ -1846,9 +1861,23 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
 
     doc_type = get_cell_value(ws[f"{chr(ord(case_num_col) + doc_type_col_offs)}{r}"], True)  # D
     doc_type = normalize_doc_type(doc_type)
+    description_cell_addr = f"{chr(ord(case_num_col) + description_col_offs)}{r}"
     curr_import_message, doc_links = get_doc_links(
-        ws, f"{chr(ord(case_num_col) + description_col_offs)}{r}", curr_import_message, raw_url,
-        note_self_link=True)
+        ws, description_cell_addr, curr_import_message, raw_url, note_self_link=True)
+    content_code = get_cell_value(ws[f"{chr(ord(case_num_col) + content_code_col_offs)}{r}"], True)  # E
+    comments = get_cell_value(ws[comments_cell_addr])
+    processor = combine_cell_value(ws[processor_cell_addr1], ws[processor_cell_addr2])
+    pages_processed = get_cell_int_value(ws[pages_processed_cell_addr1]) + \
+        get_cell_int_value(ws[pages_processed_cell_addr2])
+
+    if not doc_links and any((doc_type, content_code, process_code, comments, curated_filename,
+                              processor, pages_processed, when_transcribed, language)):
+        # no file yet, but the row holds the team's work (columns D..O): keep it
+        # on a self-link record, which the updater copies onto the page's file
+        # once the wiki links one (see DatabaseUpdater._propagate_kept_doc_curation)
+        doc_links = [canonical_wiki_url(raw_url)]
+        curr_import_message = add_to_message(
+            curr_import_message, f"{NO_FILE_LINK_MSG} in cell '{description_cell_addr}', sheet '{ws.title}'")
 
     add_page({
         "title": title,
@@ -1866,15 +1895,14 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
         "parent_url": opus_url,
         "doc_links": doc_links,  # B
         "OLD_doc_type": doc_type,  
-        "OLD_content_code": get_cell_value(ws[f"{chr(ord(case_num_col) + content_code_col_offs)}{r}"], True),  # E
+        "OLD_content_code": content_code,  # E
         "OLD_process_code": process_code,
         "import_message": curr_import_message,
         # the columns for the following cells are not fixed
-        "comments": get_cell_value(ws[comments_cell_addr]),
+        "comments": comments,
         "filename": filename,
-        "processor": combine_cell_value(ws[processor_cell_addr1], ws[processor_cell_addr2]),
-        "pages_processed": get_cell_int_value(ws[pages_processed_cell_addr1]) +
-                           get_cell_int_value(ws[pages_processed_cell_addr2]),
+        "processor": processor,
+        "pages_processed": pages_processed,
         "when_transcribed": when_transcribed,
         "language": language,
     }, page_table, False)
@@ -1908,7 +1936,7 @@ OLD_DOC_TYPE_MAP = {
 
 OLD_PROCESS_CODE_MAP = {
     "C1": "check",
-    "C2": "check",
+    "C2": "postpone",
     "P1": "save",
     "P2": "save",
     "C3": "save",   # also flagged as an anomaly, see OLD_PROCESS_CODE_ANOMALIES
@@ -1952,8 +1980,8 @@ def new_codes_from_old(doc_payload: dict) -> dict:
     the payload, as None when the old code has no equivalent, so a re-import
     clears a value set since the last import (the spreadsheet is the source).
     An old process code listed in OLD_PROCESS_CODE_ANOMALIES also sets anomaly
-    and anomaly_comment; other codes leave those fields alone. save_status goes
-    with process_code: "externally_indexed" for a "save" document with a
+    and anomaly_comment; other codes leave those fields alone. index_process_type
+    goes with process_code: "externally_indexed" for a "save" document with a
     when_transcribed value, otherwise blank."""
     result = {}
     if "OLD_doc_type" in doc_payload:
@@ -1962,8 +1990,8 @@ def new_codes_from_old(doc_payload: dict) -> dict:
         old_code = doc_payload["OLD_process_code"]
         result["process_code"] = map_old_process_code(old_code)
         transcribed = str(doc_payload.get("when_transcribed") or "").strip()
-        result["save_status"] = (_EXTERNALLY_INDEXED
-                                 if result["process_code"] == "save" and transcribed else None)
+        result["index_process_type"] = (_EXTERNALLY_INDEXED
+                                        if result["process_code"] == "save" and transcribed else None)
         anomaly = OLD_PROCESS_CODE_ANOMALIES.get(str(old_code or "").strip().upper())
         if anomaly:
             result["anomaly"] = True
@@ -2292,7 +2320,7 @@ def import_spreadsheet(sw_filepath, actually_write=True):
                 # is overwritten from the wiki by the updater's page lookups.
                 doc_payload: dict[str, Any] = {
                     "page_description": output_page["description"],
-                    "OLD_page_description": output_page["description"],
+                    "OLD_page_description": output_page.get("OLD_description") or output_page["description"],
                 }
 
                 for joint_field in doc_and_page_fields:
