@@ -855,20 +855,13 @@
         <input type="text" class="form-control form-control-sm dt-mono" id="dt-action-filename" autocomplete="off">
         <div class="form-text">A file already exists under this name on the server. Change the name to save it alongside, or keep it to try again.</div>
       </div>
-      <div id="dt-action-index-row" role="radiogroup" aria-labelledby="dt-action-index-label" hidden>
-        <div class="small fw-semibold mb-1" id="dt-action-index-label">Indexing</div>
-        <div class="form-check form-check-inline mb-0">
-          <input class="form-check-input" type="radio" name="dt-action-index" id="dt-action-index-ext" value="externally_indexed">
-          <label class="form-check-label small" for="dt-action-index-ext">Indexed Externally</label>
-        </div>
-        <div class="form-check form-check-inline mb-0">
-          <input class="form-check-input" type="radio" name="dt-action-index" id="dt-action-index-int" value="internally_indexed">
-          <label class="form-check-label small" for="dt-action-index-int">Indexed Internally</label>
-        </div>
-        <div class="form-check form-check-inline mb-0">
-          <input class="form-check-input" type="radio" name="dt-action-index" id="dt-action-index-not" value="not_indexed">
-          <label class="form-check-label small" for="dt-action-index-not">Not Indexed</label>
-        </div>
+      <div id="dt-action-index-row" hidden>
+        <label class="form-label small fw-semibold mb-1" for="dt-action-index">Indexing</label>
+        <select class="form-select form-select-sm w-auto" id="dt-action-index">
+          <option value="externally_indexed">Indexed Externally</option>
+          <option value="internally_indexed">Indexed Internally</option>
+          <option value="not_indexed">Not Indexed</option>
+        </select>
       </div>
       <div id="dt-action-text-row">
         <label class="form-label small fw-semibold mb-1" for="dt-action-text" id="dt-action-text-label"></label>

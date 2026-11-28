@@ -415,13 +415,12 @@ function fld(field, label, body, hint = "") {
 const fieldTitle = f => ({doc_type: "Doc type", doc_structure: "Structure", doc_scope: "Scope", language: "Language", filename: "File name", index_process_type: "Indexing"})[f] || f;
 // indexing is curated only while a save is pending (the server enforces it too)
 const indexingEditable = d => eff(d, "process_code") === "save" && d.save_status === "pending";
-function indexingHtml(d) {
-  const cur = eff(d, "index_process_type");
-  return `<div class="d-flex flex-wrap gap-3" role="radiogroup" aria-label="Indexing">${Object.entries(INDEX_PROCESS_TEXT).map(([v, t]) => `
-    <div class="form-check form-check-inline mb-0 me-0">
-      <input class="form-check-input" type="radio" name="dt-ed-index" id="dt-ed-index-${v}" value="${v}" ${cur === v ? "checked" : ""}>
-      <label class="form-check-label small" for="dt-ed-index-${v}">${esc(t)}</label>
-    </div>`).join("")}</div>`;
+// a single-select dropdown; first = an extra first option, e.g. ["", "(leave as is)"]
+function indexingSelect(id, cur, first) {
+  const opts = [...(first ? [first] : []), ...Object.entries(INDEX_PROCESS_TEXT)];
+  if (!first && !cur) opts.unshift(["", "(not set)"]);
+  return `<select class="form-select form-select-sm w-auto" id="${id}" aria-label="Indexing">${opts.map(([v, t]) =>
+    `<option value="${esc(v)}" ${(cur || "") === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
 }
 
 // ---------- toolbar (top of the grid) ----------
@@ -446,7 +445,7 @@ function targets() {
   const d = state.focus && docById(state.focus);
   return d ? [d] : [];
 }
-const batchChanged = () => !!state.batch && Object.values(state.batch.multi).some(m => Object.keys(m).length);
+const batchChanged = () => !!state.batch && (Object.values(state.batch.multi).some(m => Object.keys(m).length) || !!state.batch.index);
 const dirty = () => state.pending.size > 0 || batchChanged();
 
 function renderToolbar() {
@@ -624,7 +623,7 @@ function renderEditor() {
         ${fld("doc_scope", "Scope", pillsHtml("doc_scope", DOC_SCOPES, eff(d, "doc_scope")))}
         ${fld("language", "Language", pillsHtml("language", LANGUAGES, eff(d, "language")))}
         ${fld("filename", "File name", `<input class="form-control form-control-sm dt-mono" id="dt-ed-filename" value="${esc(eff(d, "filename"))}">`)}
-        ${indexingEditable(d) ? fld("index_process_type", "Indexing", indexingHtml(d), "Can be changed until the save is scheduled.") : ""}
+        ${indexingEditable(d) ? fld("index_process_type", "Indexing", indexingSelect("dt-ed-index", eff(d, "index_process_type")), "Can be changed until the save is scheduled.") : ""}
       </div>
       ${eff(d, "anomaly") ? `<div class="alert alert-warning py-2 mb-0 small"><i class="bi bi-exclamation-triangle-fill"></i> <strong>Anomaly:</strong> ${esc(eff(d, "anomaly_comment")) || "(no comment)"}</div>` : ""}
     </div>`;
@@ -643,7 +642,8 @@ function renderEditor() {
     after();
   });
   $("dt-ed-filename").oninput = e => { setField(d, "filename", e.target.value); after(); };
-  ed.querySelectorAll('input[name="dt-ed-index"]').forEach(r => r.onchange = () => { setField(d, "index_process_type", r.value); after(); });
+  const ix = $("dt-ed-index");
+  if (ix) ix.onchange = () => { if (ix.value) { setField(d, "index_process_type", ix.value); after(); } };
   ed.querySelectorAll(".dt-open-page").forEach(a => a.onclick = e => {
     e.preventDefault();
     if (typeof load_page_by_title === "function") { load_page_by_title(a.dataset.title); show_tab("nav-browse-tab"); }
@@ -669,7 +669,7 @@ function markChanged(d) {
 }
 
 // ---------- batch editor ----------
-const newBatchDraft = () => ({multi: {doc_type: {}, doc_structure: {}, doc_scope: {}, language: {}}});
+const newBatchDraft = () => ({multi: {doc_type: {}, doc_structure: {}, doc_scope: {}, language: {}}, index: ""});
 function applyBatch(docs) {
   // apply the drafted add/remove per value to each document's pending edits
   const b = state.batch;
@@ -679,6 +679,7 @@ function applyBatch(docs) {
     Object.entries(m).forEach(([v, act]) => { cur = act === "add" ? (cur.includes(v) ? cur : [...cur, v]) : cur.filter(x => x !== v); });
     setField(d, f, cur);
   }));
+  if (b.index) docs.forEach(d => { if (indexingEditable(d)) setField(d, "index_process_type", b.index); });
 }
 function renderBatchEditor(ed) {
   const docs = [...state.selected].map(docById).filter(Boolean), n = docs.length, b = state.batch || (state.batch = newBatchDraft());
@@ -693,6 +694,11 @@ function renderBatchEditor(ed) {
     }).join("")}</div>`;
   };
   const codes = Object.keys(dist);
+  // indexing only when every selected document is a pending save
+  const allPending = docs.every(indexingEditable);
+  const idist = {};
+  docs.forEach(d => { const k = INDEX_PROCESS_TEXT[eff(d, "index_process_type")] || "(not set)"; idist[k] = (idist[k] || 0) + 1; });
+  const indexNow = Object.entries(idist).map(([k, v]) => `${k} ${v}`).join(", ");
   ed.innerHTML = `
     <div class="card-header bg-body">
       <div class="fw-semibold">${n} documents selected</div>
@@ -705,9 +711,15 @@ function renderBatchEditor(ed) {
         ${fld("doc_structure", "Structure", multiField("doc_structure", DOC_STRUCTURES))}
         ${fld("doc_scope", "Scope", multiField("doc_scope", DOC_SCOPES))}
         ${fld("language", "Language", multiField("language", LANGUAGES))}
+        ${allPending ? fld("index_process_type", "Indexing", indexingSelect("dt-bed-index", b.index, ["", "(leave as is)"]), `Now: ${esc(indexNow)}. Can be changed until the saves are scheduled.`) : ""}
       </div>
     </div>`;
   Object.keys(b.multi).forEach(f => ed.querySelector(`[data-fld="${f}"]`).classList.toggle("dt-changed", Object.keys(b.multi[f]).length > 0));
+  const bix = $("dt-bed-index");
+  if (bix) {
+    bix.closest(".dt-fld").classList.toggle("dt-changed", !!b.index);
+    bix.onchange = () => { b.index = bix.value; renderEditor(); renderToolbar(); };
+  }
   ed.querySelectorAll("[data-bfield] .btn").forEach(x => x.onclick = () => {
     const m = b.multi[x.parentElement.dataset.bfield], v = x.dataset.v;
     m[v] = m[v] === undefined ? "add" : m[v] === "add" ? "remove" : undefined;
@@ -794,7 +806,7 @@ function openAction(docs, act) {
   if (state.batch && docs.length > 1) applyBatch(docs);
   const curated = docs.flatMap(d => {
     const p = state.pending.get(d.id) || {};
-    return CURATED.filter(f => f in p).map(f => `${one ? "" : esc(docName(d)) + " "}${fieldTitle(f)}: ${esc(Array.isArray(p[f]) ? (p[f].join(", ") || "(none)") : p[f])}`);
+    return CURATED.filter(f => f in p).map(f => `${one ? "" : esc(docName(d)) + " "}${fieldTitle(f)}: ${esc(Array.isArray(p[f]) ? (p[f].join(", ") || "(none)") : (INDEX_PROCESS_TEXT[p[f]] || p[f]))}`);
   });
   $("dt-action-changes").innerHTML = curated.length ? `<li class="list-unstyled">Curated changes saved with it:</li>` + curated.map(c => `<li>${c}</li>`).join("") : "";
   $("dt-action-changes").hidden = !curated.length;
@@ -817,7 +829,7 @@ function openAction(docs, act) {
   const rename = act === "schedule" && one && one.save_status === "collision";
   $("dt-action-filename-row").hidden = !rename;
   $("dt-action-filename").value = rename ? (eff(one, "filename") || "") : "";
-  $("dt-action-index-ext").checked = true;   // default every time the dialog opens
+  $("dt-action-index").value = "externally_indexed";   // default every time the dialog opens
   $("dt-action-error").classList.add("d-none");
   $("dt-action-confirm").className = "btn " + (act === "reject" ? "btn-warning" : isAnom ? "btn-danger" : act === "schedule" ? "btn-success" : "btn-primary");
   $("dt-action-confirm").textContent = isClear ? "Clear anomaly" : isAnom ? "Flag anomaly" : act === "schedule" ? "Schedule" : act === "unschedule" ? "Unschedule" : `Confirm ${act}`;
@@ -835,7 +847,7 @@ async function confirmAction() {
   // a comment that is only the untouched stamp still records who did what
   const comment = !isAnom && act !== "clear_anomaly" && text.trim() ? text.trim() : undefined;
   const body = isAnom ? {action: act, anomaly_comment: text.trim()}
-    : {action: act, ...(comment ? {comment} : {}), ...(act === "save" ? {index_process_type: document.querySelector('input[name="dt-action-index"]:checked').value} : {})};
+    : {action: act, ...(comment ? {comment} : {}), ...(act === "save" ? {index_process_type: $("dt-action-index").value} : {})};
   if (!$("dt-action-filename-row").hidden) {
     const name = $("dt-action-filename").value.trim();
     if (!name) { $("dt-action-filename").focus(); return; }
