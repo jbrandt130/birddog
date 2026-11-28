@@ -876,3 +876,130 @@ class TestDatabase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestJsonFieldType(unittest.TestCase):
+    """Pure encode/normalize checks for the "json" Schema field type."""
+
+    _SCHEMA = {"fields": {"doc_preferences": {"type": "json"}, "name": {"type": "text"}}}
+
+    def test_encode_dumps_objects_and_keeps_none(self):
+        from birddog.nocodb_database import _encode_record
+        encoded = _encode_record(self._SCHEMA, {"doc_preferences": {"columns": ["label"]}, "name": "x"})
+        self.assertEqual(encoded, {"doc_preferences": '{"columns": ["label"]}', "name": "x"})
+        self.assertIsNone(_encode_record(self._SCHEMA, {"doc_preferences": None})["doc_preferences"])
+
+    def test_encode_rejects_non_objects(self):
+        from birddog.nocodb_database import _encode_record
+        with self.assertRaises(InvalidFieldValue):
+            _encode_record(self._SCHEMA, {"doc_preferences": "not an object"})
+
+    def test_normalize_accepts_objects_text_and_blank(self):
+        from birddog.nocodb_database import _normalize_record
+        for stored, expected in (({"a": 1}, {"a": 1}), ('{"a": 1}', {"a": 1}), ("", None), (None, None)):
+            record = {"doc_preferences": stored}
+            _normalize_record(self._SCHEMA, record)
+            self.assertEqual(record["doc_preferences"], expected)
+
+
+class TestWhereEncoding(unittest.TestCase):
+    """Pure checks of filter/sort encoding for NocoDB (no network)."""
+
+    def setUp(self):
+        from birddog.nocodb_database import NocoDBDatabase
+        db = NocoDBDatabase.__new__(NocoDBDatabase)
+        db._table_id_map = {"T": "t1"}
+        db._field_id_map = {"T": {"label": "cL", "anomaly": "cA", "code": "cC",
+                                  "Id": "cI", "UpdatedAt": "cU"}}
+        db._schema = {"T": {"fields": {"label": {"type": "text"},
+                                       "anomaly": {"type": "bool"},
+                                       "code": {"type": "single_select"}}}}
+        self.db = db
+
+    def enc(self, where):
+        return self.db._encode_where_spec("T", where)
+
+    def test_single_condition_unchanged(self):
+        self.assertEqual(self.enc(("label", "eq", "A/1")), "(cL,eq,A/1)")
+        self.assertEqual(self.enc(("code", "in", ["x", "y"])), "(cC,in,x,y)")
+        self.assertEqual(self.enc(("code", "is", None)), "(cC,is,null)")
+        self.assertEqual(self.enc(("Id", "gt", 5)), "(cI,gt,5)")
+
+    def test_values_keep_commas_and_parens(self):
+        self.assertEqual(self.enc(("label", "eq", "a,b_(1923)")), "(cL,eq,a,b_(1923))")
+
+    def test_new_ops(self):
+        self.assertEqual(self.enc(("label", "startswith", "A/1/")), "(cL,like,A/1/%)")
+        self.assertEqual(self.enc(("code", "blank", None)), "(cC,blank)")
+        self.assertEqual(self.enc(("code", "notblank", None)), "(cC,notblank)")
+
+    def test_bool_eq_maps_to_checked(self):
+        self.assertEqual(self.enc(("anomaly", "eq", False)), "(cA,notchecked)")
+        self.assertEqual(self.enc(("anomaly", "eq", True)), "(cA,checked)")
+        self.assertEqual(self.enc(("anomaly", "neq", True)), "(cA,notchecked)")
+        # non-bool field: plain eq
+        self.assertEqual(self.enc(("code", "eq", False)), "(cC,eq,false)")
+
+    def test_groups_nest(self):
+        from birddog.abstract_database import And, Or
+        where = And(Or(("label", "eq", "A/1"), ("label", "startswith", "A/1/")),
+                    ("anomaly", "eq", False))
+        self.assertEqual(self.enc(where),
+                         "((cL,eq,A/1)~or(cL,like,A/1/%))~and(cA,notchecked)")
+        self.assertEqual(self.enc(And(("label", "eq", "x"))), "(cL,eq,x)")
+        self.assertEqual(self.enc(Or(And(("label", "eq", "x")), ("code", "blank", None))),
+                         "(cL,eq,x)~or(cC,blank)")
+
+    def test_adjacent_groups_get_a_spacer(self):
+        # NocoDB rejects (a~or b)~and(c~or d); a neutral condition between works
+        from birddog.abstract_database import And, Or
+        g1 = Or(("code", "eq", "x"), ("code", "eq", "y"))
+        g2 = Or(("label", "eq", "P"), ("label", "startswith", "P/"))
+        self.assertEqual(self.enc(And(g1, g2)),
+                         "((cC,eq,x)~or(cC,eq,y))~and(cI,notblank)~and((cL,eq,P)~or(cL,like,P/%))")
+        self.assertEqual(self.enc(Or(And(("code", "eq", "x"), ("label", "eq", "P")),
+                                     And(("code", "eq", "y"), ("label", "eq", "Q")))),
+                         "((cC,eq,x)~and(cL,eq,P))~or(cI,blank)~or((cC,eq,y)~and(cL,eq,Q))")
+        # a plain condition between groups already separates them
+        self.assertEqual(self.enc(And(g1, ("anomaly", "eq", False), g2)),
+                         "((cC,eq,x)~or(cC,eq,y))~and(cA,notchecked)~and((cL,eq,P)~or(cL,like,P/%))")
+
+    def test_groups_compare_by_value(self):
+        from birddog.abstract_database import And, Or
+        self.assertEqual(And(("a", "eq", 1)), And(("a", "eq", 1)))
+        self.assertNotEqual(And(("a", "eq", 1)), Or(("a", "eq", 1)))
+
+    def test_rejected_filters(self):
+        from birddog.abstract_database import And
+        bad = [
+            ("label", "like", "x"),                 # unknown op
+            ("label", "eq"),                        # not a 3-tuple
+            ["label", "eq", "x"],                   # list, not tuple
+            ("label", "blank", "x"),                # blank takes None
+            ("label", "in", "x"),                   # in needs a list
+            ("label", "is", "x"),                   # is takes None/True/False
+            ("label", "startswith", "A_1"),         # LIKE wildcard
+            ("label", "startswith", "A%"),
+            ("label", "eq", "a~orb"),               # NocoDB group syntax
+            ("code", "in", ["a,b"]),                # comma inside an in item
+            ("label", "eq", None),                  # use blank / is
+        ]
+        for where in bad:
+            with self.subTest(where=where), self.assertRaises(ValueError):
+                self.enc(where)
+        with self.assertRaises(ValueError):
+            And()
+        with self.assertRaises(ValueError):
+            And(("label", "eq", "x"), "label")
+        with self.assertRaises(InvalidFieldName):
+            self.enc(("nope", "eq", "x"))
+
+    def test_sort_keys(self):
+        enc = lambda s: self.db._encode_sort_spec("T", s)
+        self.assertEqual(enc("label"), "cL")
+        self.assertEqual(enc(("label", False)), "-cL")
+        self.assertEqual(enc(["label", True]), "cL")       # legacy single-key list
+        self.assertEqual(enc([("UpdatedAt", False), ("Id", True)]), "-cU,cI")
+        self.assertEqual(enc(["label", "Id"]), "cL,cI")
+        with self.assertRaises(ValueError):
+            enc([])
