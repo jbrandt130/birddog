@@ -866,6 +866,9 @@ async function confirmAction() {
     setField(docs[0], "filename", name);     // saved together with the action
   }
   $("dt-action-confirm").disabled = true;
+  // commit() drops rows that leave the list from the selection, so tell
+  // afterSave() up front whether this was a batch
+  const wasBatch = state.selected.size > 1;
   try {
     await commit(docs, body);
     bootstrap.Modal.getInstance($("dt-action-modal")).hide();
@@ -873,7 +876,7 @@ async function confirmAction() {
     toast(act === "clear_anomaly" ? `Cleared the anomaly on ${n} document(s)` : isAnom ? `Flagged ${n} document(s) as anomalies`
       : act === "schedule" ? `Scheduled ${n} document(s) for saving` : act === "unschedule" ? `Unscheduled ${n} document(s)`
       : `Moved ${n} document(s) to ${act}`);
-    afterSave(docs);
+    afterSave(docs, wasBatch);
   } catch (e) {
     $("dt-action-error").textContent = e.status === 503 ? "The database is unavailable right now; nothing was saved." : e.message;
     $("dt-action-error").classList.remove("d-none");
@@ -882,9 +885,8 @@ async function confirmAction() {
 }
 // keep working where the user was: the same document if it is still listed,
 // else the one that moved into its place
-function afterSave(docs) {
+function afterSave(docs, wasBatch) {
   const d0 = docs[0];
-  const wasBatch = state.selected.size > 1;
   if (wasBatch) { state.selected.clear(); state.batch = null; }
   if (!wasBatch && d0 && !state.rows.some(x => x.id === d0.id)) {
     const idx = Math.min(state.rows.length - 1, Math.max(0, lastIndexOf(d0.id)));
