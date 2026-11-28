@@ -558,6 +558,8 @@
       <div class="d-flex flex-wrap align-items-center gap-3" id="dt-filter-row">
         <label class="small fw-semibold" id="dt-pc-label" for="dt-pc-filter">Process code</label>
         <select class="form-select form-select-sm w-auto" id="dt-pc-filter"></select>
+        <label class="small fw-semibold" id="dt-ss-label" for="dt-ss-filter" hidden>Save status</label>
+        <select class="form-select form-select-sm w-auto" id="dt-ss-filter" hidden></select>
         <div class="form-check mb-0 ps-4 border-start" id="dt-anomaly-wrap">
           <input class="form-check-input ms-0 me-1" type="checkbox" id="dt-anomaly-only">
           <label class="form-check-label small" for="dt-anomaly-only"><i class="bi bi-exclamation-triangle-fill text-danger"></i> Anomalies only</label>
@@ -848,6 +850,11 @@
     <div class="modal-body d-flex flex-column gap-2">
       <div id="dt-action-summary"></div>
       <ul class="small text-body-secondary mb-0" id="dt-action-changes"></ul>
+      <div id="dt-action-filename-row" hidden>
+        <label class="form-label small fw-semibold mb-1" for="dt-action-filename">File name</label>
+        <input type="text" class="form-control form-control-sm dt-mono" id="dt-action-filename" autocomplete="off">
+        <div class="form-text">A file already exists under this name on the server. Change the name to save it alongside, or keep it to try again.</div>
+      </div>
       <div id="dt-action-index-row" role="radiogroup" aria-labelledby="dt-action-index-label" hidden>
         <div class="small fw-semibold mb-1" id="dt-action-index-label">Indexing</div>
         <div class="form-check form-check-inline mb-0">

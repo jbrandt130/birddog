@@ -29,6 +29,15 @@ const PROCESS_CODES = {
   defer:     {stage: "off",   d: "End state: defer indefinitely; mark for check in distant future"},
   save:      {stage: "end",   d: "End state: save to server"},
 };
+// save_status of a "save" document (the uploader sets complete/error/collision)
+const SAVE_STATUSES = {
+  pending:   "Marked for save; waiting to be scheduled",
+  scheduled: "Scheduled; the uploader will save it",
+  error:     "The upload failed and needs attention",
+  collision: "A file with this name already exists on the server",
+  complete:  "Saved to the server",
+};
+const INDEX_PROCESS_TEXT = {externally_indexed: "Indexed Externally", internally_indexed: "Indexed Internally", not_indexed: "Not Indexed"};
 const LOCATION_STATUS_TEXT = {pending: "Not yet inferred", none: "None found", failed: "Inference failed"};
 
 // optional grid columns (label is fixed); w = default width in px
@@ -46,6 +55,8 @@ const COLUMN_DEFS = [
   {key: "doc_scope",          title: "Scope",     cls: "dt-tags", w: 110},
   {key: "language",           title: "Language",  cls: "dt-tags", w: 130},
   {key: "filename",           title: "File name", w: 190},
+  {key: "save_status",        title: "Save status", w: 110},
+  {key: "index_process_type", title: "Indexing", w: 140},
   {key: "anomaly_comment",    title: "Anomaly comment", clip: true, w: 200},
   {key: "comments",           title: "Comments",  clip: true, w: 200},
   {key: "last_updated",       title: "Last Updated", w: 140},
@@ -64,6 +75,7 @@ const prefs = {           // saved per user (Birddog Users.doc_preferences)
   prefix: "",
   pcFilter: null,
   anomalyOnly: false,
+  saveFilter: null,       // save_status filter when the process code is save; null = any, "" = blank
 };
 const state = {
   started: false,
@@ -162,6 +174,8 @@ function filterParams() {
   const prefix = normPrefix();
   if (prefix) q.set("prefix", prefix);
   if (prefs.anomalyOnly && state.seesAnomalies) q.set("anomalies", "1");
+  if (prefs.pcFilter === "save" && prefs.saveFilter !== null && prefs.saveFilter !== undefined)
+    q.set("save_status", prefs.saveFilter === "" ? "(blank)" : prefs.saveFilter);
   q.set("sort", prefs.sort.key);
   q.set("dir", prefs.sort.dir > 0 ? "asc" : "desc");
   q.set("limit", prefs.pageSize);
@@ -207,6 +221,7 @@ async function loadPage(page, {withTotal = false, focus = "keep"} = {}) {
     if (/process code not available|anomalies are not available/.test(e.message)) {
       prefs.pcFilter = null;
       prefs.anomalyOnly = false;
+      prefs.saveFilter = null;
       state.loading = false;
       return reload();
     }
@@ -236,6 +251,15 @@ function renderFilters() {
   sel.title = pcDesc(sel.value);
   // Cancel in the unsaved-changes prompt re-renders, putting the old code back
   sel.onchange = () => guard(() => { prefs.pcFilter = sel.value; savePrefs(); reload(); }, renderFilters);
+  // save status: only for the save list (only doc_admin sees save documents)
+  const showSave = showCodes && prefs.pcFilter === "save";
+  $("dt-ss-label").hidden = $("dt-ss-filter").hidden = !showSave;
+  if (showSave) {
+    const ss = $("dt-ss-filter"), cur = prefs.saveFilter === null || prefs.saveFilter === undefined ? "*" : prefs.saveFilter;
+    const opts = [["*", "any", "Every save status"], ...Object.entries(SAVE_STATUSES).map(([k, d]) => [k, k, d]), ["", "(blank)", "No save status (e.g. imported, already saved)"]];
+    ss.innerHTML = opts.map(([v, t, d]) => `<option value="${esc(v)}" title="${esc(d)}" ${cur === v ? "selected" : ""}>${esc(t)}</option>`).join("");
+    ss.onchange = () => guard(() => { prefs.saveFilter = ss.value === "*" ? null : ss.value; savePrefs(); reload(); }, renderFilters);
+  }
   $("dt-anomaly-wrap").hidden = !state.seesAnomalies;
   $("dt-anomaly-only").checked = !!prefs.anomalyOnly;
   $("dt-filter-row").classList.toggle("d-none", !showCodes && !state.seesAnomalies);
@@ -248,6 +272,8 @@ function matchesFilter(d) {
   if (prefs.pcFilter !== null && code !== prefs.pcFilter) return false;
   if (!state.seesAnomalies && d.anomaly) return false;
   if (prefs.anomalyOnly && state.seesAnomalies && !d.anomaly) return false;
+  if (prefs.pcFilter === "save" && prefs.saveFilter !== null && prefs.saveFilter !== undefined
+      && (d.save_status || "") !== prefs.saveFilter) return false;
   return true;
 }
 
@@ -306,6 +332,8 @@ function cell(d, key) {
   if (def.clip) return `<td class="small text-body-secondary" title="${esc(v)}">${esc(v)}</td>`;
   if (key === "last_updated") return `<td class="small" title="Created ${esc(fmtTime(d.created_at))}${d.updated_at ? ", updated " + esc(fmtTime(d.updated_at)) : ""} (UTC)">${esc(fmtTime(v))}</td>`;
   if (key === "filename") return `<td class="dt-mono small">${esc(v)}</td>`;
+  if (key === "save_status") return `<td class="small" title="${esc(SAVE_STATUSES[v] || "")}">${esc(v)}</td>`;
+  if (key === "index_process_type") return `<td class="small">${esc(INDEX_PROCESS_TEXT[v] || v)}</td>`;
   return `<td class="${def.cls || ""}">${esc(v)}</td>`;
 }
 
@@ -349,7 +377,9 @@ function renderGrid() {
 }
 function emptyText() {
   const where = normPrefix() ? ` under <code>${esc(normPrefix())}</code>` : "";
-  const code = prefs.pcFilter !== null ? ` with process code <code>${esc(codeName(prefs.pcFilter))}</code>` : "";
+  let code = prefs.pcFilter !== null ? ` with process code <code>${esc(codeName(prefs.pcFilter))}</code>` : "";
+  if (prefs.pcFilter === "save" && prefs.saveFilter !== null && prefs.saveFilter !== undefined)
+    code += ` and save status <code>${esc(codeName(prefs.saveFilter))}</code>`;
   return `No documents${where}${code}${prefs.anomalyOnly && state.seesAnomalies ? " and an anomaly flag" : ""}.`;
 }
 function renderSummary() {
@@ -392,11 +422,13 @@ const TOOLBAR_ACTIONS = [
   {act: "check",    label: "Check",    cls: "btn-outline-primary", from: ["", "new"]},
   {act: "review",   label: "Review",   cls: "btn-outline-primary"},
   {act: "escalate", label: "Escalate", cls: "btn-outline-primary"},
-  {act: "check",    label: `<i class="bi bi-chevron-left"></i>Back to check`, cls: "btn-outline-secondary", from: ["reject", "defer", "postpone"], title: "Send back to check"},
+  {act: "check",    label: `<i class="bi bi-chevron-left"></i>Back to check`, cls: "btn-outline-secondary", from: ["reject", "defer", "postpone", "save"], title: "Send back to check"},
   {act: "reject",   label: "Reject",   cls: "btn-outline-warning dt-btn-reject"},
   {act: "defer",    label: "Defer",    cls: "btn-outline-secondary"},
   {act: "postpone", label: "Postpone", cls: "btn-outline-secondary"},
   {act: "save",     label: "Save",     cls: "btn-outline-success"},
+  {act: "schedule", label: `<i class="bi bi-cloud-upload"></i> Schedule`, cls: "btn-outline-success", title: "Let the uploader save it to the server"},
+  {act: "unschedule", label: "Unschedule", cls: "btn-outline-secondary", title: "Back to pending, before the uploader takes it"},
 ];
 // documents the buttons act on: the ticked rows, else the focused one
 function targets() {
@@ -726,17 +758,26 @@ function stamp(from, to) {
 }
 function openAction(docs, act) {
   const isAnom = act === "anomaly", isClear = act === "clear_anomaly";
+  const isSched = act === "schedule" || act === "unschedule";
   if (isClear) docs = docs.filter(d => eff(d, "anomaly"));
   if (isAnom) docs = docs.filter(d => !eff(d, "anomaly"));
   const n = docs.length, one = n === 1 ? docs[0] : null;
   const from = [...new Set(docs.map(d => eff(d, "process_code") || ""))];
   const who = one ? `<span class="dt-mono">${esc(docName(one))}</span>` : `${n} documents`;
+  const sum = f => docs.reduce((a, d) => a + (+d[f] || 0), 0);
+  const size = sum("byte_size"), pages = sum("page_count");
+  const totals = size || pages ? ` (${[size ? fmtBytes(size) : "", pages ? `${pages.toLocaleString()} pages` : ""].filter(Boolean).join(", ")})` : "";
   $("dt-action-title").innerHTML = isClear ? "Clear anomaly" : isAnom ? `<i class="bi bi-exclamation-triangle"></i> Flag anomaly`
+    : act === "schedule" ? `<i class="bi bi-cloud-upload"></i> Schedule save` : act === "unschedule" ? "Unschedule save"
     : `Set process code to ${pcBadge(act)}`;
-  $("dt-action-summary").innerHTML = isClear
+  const statuses = [...new Set(docs.map(d => d.save_status || "(blank)"))].map(s => `<code>${esc(s)}</code>`).join(", ");
+  $("dt-action-summary").innerHTML = act === "schedule" ? `Schedule ${who}${totals} for the uploader to save to the server. Save status ${statuses} -> <code>scheduled</code>.`
+    : act === "unschedule" ? `Take ${who} back to <code>pending</code>. The uploader will not save ${one ? "it" : "them"} until scheduled again.`
+    : isClear
     ? `Clear the anomaly flag and anomaly comment on ${who}.` + (one ? `<div class="small text-body-secondary mt-1">Current comment: ${esc(eff(one, "anomaly_comment")) || "(none)"}</div>` : "")
     : isAnom ? `Flag ${who} as an anomaly. The process code stays ${from.map(pcBadge).join(", ")}.`
-    : `Move ${who} from ${from.map(pcBadge).join(", ")} to ${pcBadge(act)}.`;
+    : `Move ${who} from ${from.map(pcBadge).join(", ")} to ${pcBadge(act)}.`
+      + (from.includes("save") ? ` Nothing has been saved yet, so the save status and indexing choice are cleared.` : "");
   // pending curated edits are saved with the action
   if (state.batch && docs.length > 1) applyBatch(docs);
   const curated = docs.flatMap(d => {
@@ -752,15 +793,22 @@ function openAction(docs, act) {
     $("dt-action-text-hint").textContent = one ? "What is wrong with this document?" : `Sets the anomaly comment on all ${n}.`;
   } else {
     // the stamp is a suggestion: the user can edit or clear it
-    t.value = isClear ? stamp() : stamp(from.length === 1 ? from[0] : undefined, act);
+    const ss = [...new Set(docs.map(d => d.save_status || ""))];
+    t.value = isClear ? stamp()
+      : isSched ? stamp(ss.length === 1 ? ss[0] : undefined, act === "schedule" ? "scheduled" : "pending")
+      : stamp(from.length === 1 ? from[0] : undefined, act);
     $("dt-action-text-hint").textContent = `Added on a new line after ${one ? "the document's" : "each document's"} current comments. Clear it to add no comment.`;
   }
-  $("dt-action-text-row").hidden = isClear;   // as in the mockup: clearing takes no text
+  $("dt-action-text-row").hidden = isClear;   // clearing takes no text
   $("dt-action-index-row").hidden = act !== "save";
+  // a single collided document can be renamed in the same step
+  const rename = act === "schedule" && one && one.save_status === "collision";
+  $("dt-action-filename-row").hidden = !rename;
+  $("dt-action-filename").value = rename ? (eff(one, "filename") || "") : "";
   $("dt-action-index-ext").checked = true;   // default every time the dialog opens
   $("dt-action-error").classList.add("d-none");
-  $("dt-action-confirm").className = "btn " + (act === "reject" ? "btn-warning" : isAnom ? "btn-danger" : "btn-primary");
-  $("dt-action-confirm").textContent = isClear ? "Clear anomaly" : isAnom ? "Flag anomaly" : `Confirm ${act}`;
+  $("dt-action-confirm").className = "btn " + (act === "reject" ? "btn-warning" : isAnom ? "btn-danger" : act === "schedule" ? "btn-success" : "btn-primary");
+  $("dt-action-confirm").textContent = isClear ? "Clear anomaly" : isAnom ? "Flag anomaly" : act === "schedule" ? "Schedule" : act === "unschedule" ? "Unschedule" : `Confirm ${act}`;
   $("dt-action-confirm").disabled = false;
   action = {docs, act};
   const modal = bootstrap.Modal.getOrCreateInstance($("dt-action-modal"));
@@ -776,12 +824,18 @@ async function confirmAction() {
   const comment = !isAnom && act !== "clear_anomaly" && text.trim() ? text.trim() : undefined;
   const body = isAnom ? {action: act, anomaly_comment: text.trim()}
     : {action: act, ...(comment ? {comment} : {}), ...(act === "save" ? {index_process_type: document.querySelector('input[name="dt-action-index"]:checked').value} : {})};
+  if (!$("dt-action-filename-row").hidden) {
+    const name = $("dt-action-filename").value.trim();
+    if (!name) { $("dt-action-filename").focus(); return; }
+    setField(docs[0], "filename", name);     // saved together with the action
+  }
   $("dt-action-confirm").disabled = true;
   try {
     await commit(docs, body);
     bootstrap.Modal.getInstance($("dt-action-modal")).hide();
     const n = docs.length;
     toast(act === "clear_anomaly" ? `Cleared the anomaly on ${n} document(s)` : isAnom ? `Flagged ${n} document(s) as anomalies`
+      : act === "schedule" ? `Scheduled ${n} document(s) for saving` : act === "unschedule" ? `Unscheduled ${n} document(s)`
       : `Moved ${n} document(s) to ${act}`);
     afterSave(docs);
   } catch (e) {

@@ -121,6 +121,53 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(allowed_actions(doc("duplicate")), ["anomaly"])
         self.assertEqual(allowed_actions(doc("check", anomaly=True))[-1], "clear_anomaly")
 
+def save_doc(status, **kw):
+    return {**doc("save", **kw), "save_status": status, "index_process_type": "externally_indexed"}
+
+class SaveStatusTest(unittest.TestCase):
+
+    def test_actions_by_save_status(self):
+        self.assertEqual(allowed_actions(save_doc("pending")),
+                         ["schedule", "check", "reject", "defer", "postpone", "anomaly"])
+        self.assertEqual(allowed_actions(save_doc("scheduled")), ["unschedule", "anomaly"])
+        self.assertEqual(allowed_actions(save_doc("error")), ["schedule", "reject", "anomaly"])
+        self.assertEqual(allowed_actions(save_doc("collision")), ["schedule", "reject", "anomaly"])
+        self.assertEqual(allowed_actions(save_doc("complete")), ["anomaly"])
+        self.assertEqual(allowed_actions(save_doc(None)), ["anomaly"])
+
+    def test_schedule_and_unschedule(self):
+        self.assertEqual(plan_update(save_doc("pending"), ADMIN, action="schedule"), {"save_status": "scheduled"})
+        self.assertEqual(plan_update(save_doc("collision"), ADMIN, action="schedule",
+                                     curated={"filename": "5-1-4b"}),
+                         {"filename": "5-1-4b", "save_status": "scheduled"})
+        self.assertEqual(plan_update(save_doc("scheduled"), ADMIN, action="unschedule"), {"save_status": "pending"})
+        with self.assertRaises(DocumentError):
+            plan_update(save_doc("complete"), ADMIN, action="schedule")
+        with self.assertRaises(DocumentError):
+            plan_update(doc("check"), ADMIN, action="schedule")
+
+    def test_schedule_is_doc_admin_only(self):
+        # a document visible to others never offers schedule; check the explicit guard too
+        with self.assertRaises(DocumentAccessError):
+            plan_update(save_doc("pending"), ["doc_escalate"], action="schedule")
+
+    def test_leaving_save_clears_save_settings(self):
+        for status, action in (("pending", "postpone"), ("pending", "check"), ("collision", "reject"), ("error", "reject")):
+            self.assertEqual(plan_update(save_doc(status), ADMIN, action=action),
+                             {"process_code": action, "save_status": None, "index_process_type": None})
+        with self.assertRaises(DocumentError):
+            plan_update(save_doc("scheduled"), ADMIN, action="reject")
+
+    def test_save_status_filter(self):
+        where = list_filter(ADMIN, process_code="save", save_status="pending")
+        self.assertIn(("save_status", "eq", "pending"), where.conditions)
+        where = list_filter(ADMIN, process_code="save", save_status=BLANK)
+        self.assertIn(("save_status", "blank", None), where.conditions)
+        with self.assertRaises(DocumentError):
+            list_filter(ADMIN, process_code="check", save_status="pending")
+        with self.assertRaises(DocumentError):
+            list_filter(ADMIN, process_code="save", save_status="nope")
+
 class CommentTest(unittest.TestCase):
 
     def test_append(self):

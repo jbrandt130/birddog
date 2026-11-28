@@ -856,6 +856,9 @@ def list_documents(user):
     process_code = args.get('process_code') or None   # absent: every visible code
     if process_code == '(blank)':
         process_code = documents.BLANK
+    save_status = args.get('save_status') or None      # absent: any save status
+    if save_status == '(blank)':
+        save_status = documents.BLANK
     try:
         limit = int(args.get('limit', documents.MAX_PAGE))
     except ValueError:
@@ -871,7 +874,8 @@ def list_documents(user):
             ascending=args.get('dir', 'asc') != 'desc',
             cursor=args.get('cursor') or None,
             limit=limit,
-            with_total=None if total is None else _flag_arg('total')),
+            with_total=None if total is None else _flag_arg('total'),
+            save_status=save_status),
         'process_codes': documents.visible_codes(privileges),
         'sees_anomalies': documents.sees_anomalies(privileges),
     })

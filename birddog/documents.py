@@ -12,9 +12,12 @@ and the rules can be tested on their own:
 
 Privileges (birddog/user.py DOC_PRIVILEGES) only decide what a user can SEE:
 the process codes on offer and whether anomaly-flagged documents show. The
-actions offered depend only on the document's process code, never on the
-privilege (agreed design, 2026-11-19). The server still checks that each
-document a request touches is one the user can see.
+actions offered depend only on the document's process code (and, for "save"
+documents, its save_status), never on the privilege (agreed design,
+2026-11-19). Only doc_admin sees "save" documents, so Schedule/Unschedule
+are doc_admin's alone; plan_update() checks that explicitly as well. The
+server still checks that each document a request touches is one the user
+can see.
 
 Comments always append: request text is added on a new line after the
 document's current comments, never replacing them. The client prefills a
@@ -71,6 +74,22 @@ IMPLICIT_FILTERS = (
     ("dupes_checked", "eq", True),
 )
 
+# a "save" document's actions depend on its save_status (user, 2026-11-28):
+# schedule/unschedule move it between pending and scheduled (the uploader
+# takes scheduled ones and sets complete, error or collision); error and
+# collision can be retried (after a filename change for a collision) or
+# rejected. Blank (imported, already saved) and complete offer nothing.
+# Leaving save clears save_status and index_process_type.
+SAVE_STATUSES = ("pending", "scheduled", "error", "collision", "complete")
+SAVE_STATUS_ACTIONS = {
+    "pending":   ("schedule", "check", "reject", "defer", "postpone"),
+    "scheduled": ("unschedule",),
+    "error":     ("schedule", "reject"),
+    "collision": ("schedule", "reject"),
+}
+SCHEDULE_ACTIONS = ("schedule", "unschedule")
+SCHEDULE_PRIVILEGES = ("doc_admin",)
+
 # how a saved document is to be indexed: the Save dialog's choice, written to
 # index_process_type; save_status "pending" marks the file for the upload
 INDEX_PROCESS_TYPES = ("externally_indexed", "internally_indexed", "not_indexed")
@@ -80,7 +99,7 @@ DEFAULT_INDEX_PROCESS_TYPE = "externally_indexed"
 ANOMALY_PRIVILEGES = ("doc_escalate", "doc_admin")
 
 ANOMALY_ACTIONS = ("anomaly", "clear_anomaly")
-ACTIONS = ("check", "review", "escalate", "postpone") + END_CODES + ANOMALY_ACTIONS
+ACTIONS = ("check", "review", "escalate", "postpone") + END_CODES + SCHEDULE_ACTIONS + ANOMALY_ACTIONS
 
 # fields a user edits directly (process_code, anomaly and comments change
 # only through actions and appended comment text)
@@ -103,6 +122,8 @@ SORT_FIELDS = {
     "doc_scope": "doc_scope",
     "language": "language",
     "filename": "filename",
+    "save_status": "save_status",
+    "index_process_type": "index_process_type",
     "anomaly_comment": "anomaly_comment",
     "comments": "comments",
     "last_updated": "UpdatedAt",
@@ -154,13 +175,16 @@ def label_prefix_filter(prefix):
         return None
     return Or(("label", "eq", prefix), ("label", "startswith", prefix + "/"))
 
-def list_filter(privileges, process_code=None, label_prefix=None, anomalies_only=False):
+def list_filter(privileges, process_code=None, label_prefix=None, anomalies_only=False,
+                save_status=None):
     """
     Filter for listing documents: the user's visibility rules combined with
-    the filters they chose. process_code=None means every visible code.
+    the filters they chose. process_code=None means every visible code;
+    save_status (one of SAVE_STATUSES or BLANK) narrows a "save" list.
 
     Raises DocumentAccessError if the user has no document privilege or asks
-    for a process code or anomalies they cannot see.
+    for a process code or anomalies they cannot see, and DocumentError for a
+    save_status without process code "save".
     """
     if not can_curate(privileges):
         raise DocumentAccessError("no document privileges")
@@ -170,6 +194,15 @@ def list_filter(privileges, process_code=None, label_prefix=None, anomalies_only
             raise DocumentAccessError(f"process code not available: {process_code!r}")
         codes = [process_code]
     conditions = [Or(*[_code_condition(c) for c in codes]), *IMPLICIT_FILTERS]
+    if save_status is not None:
+        if process_code != "save":
+            raise DocumentError("save_status filters only the save process code")
+        if save_status == BLANK:
+            conditions.append(("save_status", "blank", None))
+        elif save_status in SAVE_STATUSES:
+            conditions.append(("save_status", "eq", save_status))
+        else:
+            raise DocumentError(f"unknown save_status: {save_status!r}")
     if anomalies_only:
         if not sees_anomalies(privileges):
             raise DocumentAccessError("anomalies are not available")
@@ -203,8 +236,12 @@ def can_see(doc, privileges):
     return sees_anomalies(privileges) or not doc.get("anomaly")
 
 def allowed_actions(doc):
-    """Actions offered for a document; they depend only on its process code."""
-    actions = list(CODE_ACTIONS.get(_code_of(doc), ()))
+    """Actions offered for a document; they depend only on its process code
+    and, for "save" documents, its save_status."""
+    if _code_of(doc) == "save":
+        actions = list(SAVE_STATUS_ACTIONS.get(doc.get("save_status") or BLANK, ()))
+    else:
+        actions = list(CODE_ACTIONS.get(_code_of(doc), ()))
     actions.append("clear_anomaly" if doc.get("anomaly") else "anomaly")
     return actions
 
@@ -279,6 +316,8 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
         if action not in allowed_actions(doc):
             raise DocumentError(f"action {action!r} does not apply to process code "
                                 f"{_code_of(doc) or '(blank)'}")
+        if action in SCHEDULE_ACTIONS and not any(p in SCHEDULE_PRIVILEGES for p in privileges):
+            raise DocumentAccessError(f"{action} is for doc_admin only")
         if action == "anomaly":
             text = (anomaly_comment or "").strip()
             if not text:
@@ -286,8 +325,15 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
             fields.update(anomaly=True, anomaly_comment=text)
         elif action == "clear_anomaly":
             fields.update(anomaly=False, anomaly_comment="")
+        elif action == "schedule":
+            fields["save_status"] = "scheduled"
+        elif action == "unschedule":
+            fields["save_status"] = "pending"
         else:
             fields["process_code"] = action
+            if _code_of(doc) == "save":
+                # nothing was saved: the save settings go with the process code
+                fields.update(save_status=None, index_process_type=None)
             if action == "save":
                 if index_process_type not in INDEX_PROCESS_TYPES:
                     raise DocumentError(f"unknown index_process_type: {index_process_type!r}")
@@ -353,7 +399,7 @@ def _present(doc):
 
 def list_documents(db, privileges, process_code=None, label_prefix=None,
                    anomalies_only=False, sort="label", ascending=True,
-                   cursor=None, limit=MAX_PAGE, with_total=None):
+                   cursor=None, limit=MAX_PAGE, with_total=None, save_status=None):
     """
     One page of the documents the user can see.
 
@@ -361,7 +407,7 @@ def list_documents(db, privileges, process_code=None, label_prefix=None,
     the first page (cursor None) unless with_total says otherwise, since it
     costs a second request and does not change while paging.
     """
-    where = list_filter(privileges, process_code, label_prefix, anomalies_only)
+    where = list_filter(privileges, process_code, label_prefix, anomalies_only, save_status)
     limit = max(1, min(int(limit or MAX_PAGE), MAX_PAGE))
     records, next_cursor = db.scan(DOCUMENTS, limit=limit, cursor=cursor, where=where,
                                    sort=sort_spec(sort, ascending), fields=list(LIST_FIELDS))
