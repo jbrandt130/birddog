@@ -812,6 +812,10 @@ function openAction(docs, act) {
   $("dt-action-changes").hidden = !curated.length;
   $("dt-action-text-label").textContent = isAnom ? "Anomaly comment" : "Comment";
   const t = $("dt-action-text");
+  $("dt-action-index").value = "externally_indexed";   // default every time the dialog opens
+  // saving names the indexing choice in the stamp: "check -> save(not indexed)"
+  const saveStamp = () => stamp(from.length === 1 ? from[0] : undefined,
+    `save(${(INDEX_PROCESS_TEXT[$("dt-action-index").value] || "").toLowerCase()})`);
   if (isAnom) {
     t.value = one ? (eff(one, "anomaly_comment") || "") : "";
     $("dt-action-text-hint").textContent = one ? "What is wrong with this document?" : `Sets the anomaly comment on all ${n}.`;
@@ -820,6 +824,7 @@ function openAction(docs, act) {
     const ss = [...new Set(docs.map(d => d.save_status || ""))];
     t.value = isClear ? stamp()
       : isSched ? stamp(ss.length === 1 ? ss[0] : undefined, act === "schedule" ? "scheduled" : "pending")
+      : act === "save" ? saveStamp()
       : stamp(from.length === 1 ? from[0] : undefined, act);
     $("dt-action-text-hint").textContent = `Added on a new line after ${one ? "the document's" : "each document's"} current comments. Clear it to add no comment.`;
   }
@@ -829,7 +834,14 @@ function openAction(docs, act) {
   const rename = act === "schedule" && one && one.save_status === "collision";
   $("dt-action-filename-row").hidden = !rename;
   $("dt-action-filename").value = rename ? (eff(one, "filename") || "") : "";
-  $("dt-action-index").value = "externally_indexed";   // default every time the dialog opens
+  // a new indexing choice updates the stamp, keeping whatever was typed after it
+  let lastStamp = act === "save" ? t.value : null;
+  $("dt-action-index").onchange = () => {
+    if (lastStamp === null) return;
+    const next = saveStamp();
+    if (t.value.startsWith(lastStamp)) t.value = next + t.value.slice(lastStamp.length);
+    lastStamp = next;
+  };
   $("dt-action-error").classList.add("d-none");
   $("dt-action-confirm").className = "btn " + (act === "reject" ? "btn-warning" : isAnom ? "btn-danger" : act === "schedule" ? "btn-success" : "btn-primary");
   $("dt-action-confirm").textContent = isClear ? "Clear anomaly" : isAnom ? "Flag anomaly" : act === "schedule" ? "Schedule" : act === "unschedule" ? "Unschedule" : `Confirm ${act}`;
