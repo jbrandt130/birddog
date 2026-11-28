@@ -1,4 +1,3 @@
-import datetime
 import unittest
 
 from birddog.database_importer import (
@@ -7,8 +6,6 @@ from birddog.database_importer import (
     canonical_wiki_url,
     check_redlink,
     commons_file_url_from_upload,
-    displayed_date,
-    get_cell_display_text,
     merge_descriptions,
     doc_link_availability,
     get_doc_links,
@@ -332,26 +329,6 @@ class TestCaseSelfLinkNote(unittest.TestCase):
             message, _ = get_doc_links(ws, "B7", "", _CASE)
         self.assertEqual(message, "")
 
-
-
-class TestDisplayedDate(unittest.TestCase):
-    def test_formats(self):
-        d = datetime.datetime(2026, 3, 1)
-        self.assertEqual(displayed_date(d, "mmm yyyy"), "Mar 2026")
-        self.assertEqual(displayed_date(d, "d mmm yyyy"), "1 Mar 2026")
-        self.assertEqual(displayed_date(d, "dd.mm.yyyy"), "01.03.2026")
-        self.assertEqual(displayed_date(d, "mmmm yyyy"), "March 2026")
-        self.assertEqual(displayed_date(d, "General"), "2026-03-01")
-        self.assertEqual(displayed_date(d, "yyyy-mm-dd h:mm"), "2026-03-01")
-
-    def test_cell_display_text(self):
-        class Cell:
-            def __init__(self, value, number_format="General"):
-                self.value, self.number_format = value, number_format
-        self.assertEqual(get_cell_display_text(Cell(datetime.datetime(2025, 9, 1), "mmm yyyy")), "Sep 2025")
-        self.assertEqual(get_cell_display_text(Cell("Apr 2025")), "Apr 2025")
-        self.assertEqual(get_cell_display_text(Cell(2019.0)), "2019")
-        self.assertEqual(get_cell_display_text(Cell(None)), "")
 
 
 class TestSheetDescription(unittest.TestCase):

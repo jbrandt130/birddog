@@ -84,35 +84,12 @@ def text(value):
     return str(value).strip()
 
 
-_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
-
-def displayed_date(value, number_format):
-    """The text Excel shows for a date cell, for the formats the spreadsheets use
-    (mmm yyyy, d mmm yyyy, yyyy, dd.mm.yyyy, ...); None for an unknown format."""
-    fmt = (number_format or "").lower().replace("\\", "").replace('"', "")
-    fmt = fmt.split(";")[0]
-    if not isinstance(value, (datetime.date, datetime.datetime)):
-        return None
-    tokens = re.findall(r"y+|m+|d+|[^ymd]+", fmt)
-    if not tokens:
-        return None
-    out = []
-    for t in tokens:
-        if t.startswith("y"):
-            out.append(f"{value.year:04d}" if len(t) > 2 else f"{value.year % 100:02d}")
-        elif t.startswith("m"):
-            if len(t) >= 4:
-                out.append(value.strftime("%B"))
-            elif len(t) == 3:
-                out.append(_MONTHS[value.month - 1])
-            else:
-                out.append(f"{value.month:02d}" if len(t) == 2 else str(value.month))
-        elif t.startswith("d"):
-            out.append(f"{value.day:02d}" if len(t) == 2 else str(value.day))
-        else:
-            out.append(t)
-    return "".join(out)
+def expected_when_transcribed(value):
+    """Column N as the importer stores it: a date cell as YYYY-MM-DD (the
+    sheet's display format is not kept), anything else as its text."""
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.strftime("%Y-%m-%d")
+    return text(value)
 
 
 def cell_links(cell):
@@ -465,14 +442,10 @@ def check_doc_values(ws, r, values, doc, f):
 
     n = values.get("transcribed")
     if n is not None and n.value is not None:
-        shown = displayed_date(n.value, n.number_format) if not isinstance(n.value, str) else text(n.value)
+        expected = expected_when_transcribed(n.value)
         stored = text(doc.get("when_transcribed"))
-        if shown is None:
-            shown = text(n.value)
-        if stored != shown:
-            kind = ("N stored as a date, not as shown" if isinstance(n.value, (datetime.date, datetime.datetime))
-                    else "N when transcribed differs")
-            f.add(kind, ws, n.coordinate, shown, stored, url)
+        if stored != expected:
+            f.add("N when transcribed differs", ws, n.coordinate, expected, stored, url)
 
     lang = values.get("language")
     if lang is not None and text(lang.value):

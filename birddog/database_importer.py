@@ -7,11 +7,11 @@ import urllib3
 sys.modules['requests.packages'] = requests
 sys.modules['requests.packages.urllib3'] = urllib3
 
+import datetime
 import os
 import random
 import re
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import parse_qs, quote, unquote, urlparse, urlunparse
@@ -502,44 +502,6 @@ def get_cell_value(cell, capitalized=False) -> str:
     return value
 
 
-_MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-_DATE_TOKEN_RE = re.compile(r"y+|m+|d+|[^ymd]+")
-
-
-def displayed_date(value, number_format: str | None) -> str:
-    """The text Excel shows for a date cell. Typing "Mar 2026" into a cell makes
-    it a date formatted "mmm yyyy"; str() of the value would give
-    "2026-03-01 00:00:00" instead. Formats with time or other codes we don't
-    render fall back to the plain date."""
-    fmt = (number_format or "").split(";")[0].lower().replace("\\", "").replace('"', "")
-    if not fmt or fmt == "general" or re.search(r"[hs]|am/pm|\[", fmt):
-        return value.strftime("%Y-%m-%d")
-    parts = []
-    for token in _DATE_TOKEN_RE.findall(fmt):
-        if token[0] == "y":
-            parts.append(f"{value.year:04d}" if len(token) > 2 else f"{value.year % 100:02d}")
-        elif token[0] == "m":
-            if len(token) >= 4:
-                parts.append(value.strftime("%B"))
-            elif len(token) == 3:
-                parts.append(_MONTH_ABBR[value.month - 1])
-            else:
-                parts.append(f"{value.month:02d}" if len(token) == 2 else str(value.month))
-        elif token[0] == "d":
-            parts.append(f"{value.day:02d}" if len(token) == 2 else str(value.day))
-        else:
-            parts.append(token)
-    return "".join(parts).strip()
-
-
-def get_cell_display_text(cell) -> str:
-    """Cell text as shown in the spreadsheet: dates in their display format,
-    everything else as get_cell_value."""
-    if isinstance(cell.value, datetime):
-        return displayed_date(cell.value, cell.number_format)
-    return get_cell_value(cell)
-
-
 def parse_http_list(s: str):
     # separators - comma, semicolon, and "and" with optional spaces before/after
     # we exclude commas that are followed by an underscore, because that is what we have in cell 'B4', sheet 'fund 315',
@@ -959,7 +921,7 @@ def parse_cell_integers(fund_num_cell, fund_descr_cell, archive_latin_name) -> t
             return ints, url, in_first_cell
 
     # Case 4: datetime -> [day, month]
-    if isinstance(value, datetime):
+    if isinstance(value, datetime.datetime):
         return [str(value.day), str(value.month)], url, in_first_cell
 
     if not in_first_cell:
@@ -1889,8 +1851,14 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
 
     process_code = get_cell_value(ws[f"{chr(ord(case_num_col) + process_code_col_offs)}{r}"], True)  # F
     process_code, curr_import_message = normalize_process_code(process_code, curr_import_message)
-    # stored as the text the sheet shows ("Mar 2026"), not as a date
-    when_transcribed = get_cell_display_text(ws[when_transcribed_cell_addr])
+
+    when_transcribed = ws[when_transcribed_cell_addr].value
+    if isinstance(when_transcribed, datetime.datetime):
+        # Adjust the format codes (%m/%d/%Y, %d.%m.%Y, etc.) to match your sheet
+        when_transcribed = when_transcribed.strftime("%Y-%m-%d")
+    else:
+        when_transcribed = str(when_transcribed) if when_transcribed else ""
+
     doc_type = get_cell_value(ws[f"{chr(ord(case_num_col) + doc_type_col_offs)}{r}"], True)  # D
     doc_type = normalize_doc_type(doc_type)
     description_cell_addr = f"{chr(ord(case_num_col) + description_col_offs)}{r}"
@@ -2456,8 +2424,8 @@ def process_dir(dir_path, actually_write=True):
 
 #testing
 if __name__ == "__main__":
-    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DAKO-D-general-wiki-20261124.xlsx"
-#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/AGAD-wiki-20261022.xlsx"
+#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DAKO-D-general-wiki-20261124.xlsx"
+    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-D-wiki-20261124b.xlsx"
     import_spreadsheet(filepath, True)
 #    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
 #    process_dir(_dir_path)

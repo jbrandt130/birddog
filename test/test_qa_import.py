@@ -58,11 +58,9 @@ def _opus_sheet():
 
 
 class TestHelpers(unittest.TestCase):
-    def test_displayed_date(self):
-        d = datetime.datetime(2025, 9, 1)
-        self.assertEqual(qa_import.displayed_date(d, "mmm yyyy"), "Sep 2025")
-        self.assertEqual(qa_import.displayed_date(d, "d mmm yyyy"), "1 Sep 2025")
-        self.assertEqual(qa_import.displayed_date(d, "dd.mm.yyyy"), "01.09.2025")
+    def test_expected_when_transcribed(self):
+        self.assertEqual(qa_import.expected_when_transcribed(datetime.datetime(2025, 9, 1)), "2025-09-01")
+        self.assertEqual(qa_import.expected_when_transcribed("Apr 2025"), "Apr 2025")
 
     def test_wiki_url(self):
         self.assertEqual(
@@ -98,12 +96,12 @@ class TestOpusSheet(unittest.TestCase):
                        "comments": "[JB] note", "when_transcribed": "2026-03-01 00:00:00"})
         found, f = self._run(index)
         self.assertEqual(found, {
-            ("N stored as a date, not as shown", "N7"),
+            ("N when transcribed differs", "N7"),
             ("D..O values not stored (no document)", "A8"),
             ("row not imported (no link)", "A9"),
         })
         n7 = next(r for r in f.rows if r["cell"] == "N7")
-        self.assertEqual(n7["expected"], "Mar 2026")
+        self.assertEqual(n7["expected"], "2026-03-01")
 
     def test_row_without_file_checked_on_self_link_record(self):
         index = _identity_index()
@@ -112,7 +110,7 @@ class TestOpusSheet(unittest.TestCase):
         index.add_page({"url": PAGE + "/1", "description": "Lists", "years": "1865", "comments": "[JB] note"})
         index.add_page({"url": red, "description": "Orders", "years": ""})
         index.add_doc({"url": FILE, "OLD_doc_type": ["O", "V"], "OLD_process_code": "C1",
-                       "comments": "[JB] note", "when_transcribed": "Mar 2026"})
+                       "comments": "[JB] note", "when_transcribed": "2026-03-01"})
         index.add_doc({"url": red, "OLD_doc_type": ["L"]})
         found, _ = self._run(index)
         self.assertEqual(found, {("row not imported (no link)", "A9")})
