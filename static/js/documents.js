@@ -436,7 +436,7 @@ const TOOLBAR_ACTIONS = [
   {act: "defer",    label: "Defer",    cls: "btn-outline-secondary"},
   {act: "postpone", label: "Postpone", cls: "btn-outline-secondary"},
   {act: "save",     label: "Save",     cls: "btn-outline-success"},
-  {act: "schedule", label: `<i class="bi bi-cloud-upload"></i> Schedule`, cls: "btn-outline-success", title: "Let the uploader save it to the server"},
+  {act: "schedule", label: `<i class="bi bi-cloud-upload"></i> Schedule for save`, cls: "btn-outline-success", title: "Let the uploader save it to the server"},
   {act: "unschedule", label: "Unschedule", cls: "btn-outline-secondary", title: "Back to pending, before the uploader takes it"},
 ];
 // documents the buttons act on: the ticked rows, else the focused one
@@ -583,7 +583,7 @@ function detailHtml(d) {
   const pages = (det.owning_pages || []).map(p =>
     `<a href="#" class="dt-open-page small me-2" data-title="${esc(p.title)}" title="Open ${esc(p.title)} in Browse"><i class="bi bi-file-earmark-text"></i> ${esc(p.label || p.title)}</a>`).join("");
   return `<div class="border-top pt-2"><span class="dt-ro-k">Locations</span>${locHtml}</div>
-    ${pages ? `<div class="border-top pt-2"><span class="dt-ro-k">Page in Browse</span>${pages}</div>` : ""}`;
+    ${pages ? `<div class="border-top pt-2"><span class="dt-ro-k">Browse</span>${pages}</div>` : ""}`;
 }
 
 function renderEditor() {
@@ -844,7 +844,7 @@ function openAction(docs, act) {
   };
   $("dt-action-error").classList.add("d-none");
   $("dt-action-confirm").className = "btn " + (act === "reject" ? "btn-warning" : isAnom ? "btn-danger" : act === "schedule" ? "btn-success" : "btn-primary");
-  $("dt-action-confirm").textContent = isClear ? "Clear anomaly" : isAnom ? "Flag anomaly" : act === "schedule" ? "Schedule" : act === "unschedule" ? "Unschedule" : `Confirm ${act}`;
+  $("dt-action-confirm").textContent = isClear ? "Clear anomaly" : isAnom ? "Flag anomaly" : act === "schedule" ? "Schedule for save" : act === "unschedule" ? "Unschedule" : `Confirm ${act}`;
   $("dt-action-confirm").disabled = false;
   action = {docs, act};
   const modal = bootstrap.Modal.getOrCreateInstance($("dt-action-modal"));
