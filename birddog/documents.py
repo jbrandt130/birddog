@@ -103,7 +103,9 @@ ACTIONS = ("check", "review", "escalate", "postpone") + END_CODES + SCHEDULE_ACT
 
 # fields a user edits directly (process_code, anomaly and comments change
 # only through actions and appended comment text)
-CURATED_FIELDS = ("filename", "language", "doc_type", "doc_structure", "doc_scope")
+CURATED_FIELDS = ("filename", "language", "doc_type", "doc_structure", "doc_scope", "index_process_type")
+# curated only while a "save" document waits to be scheduled (user, 2026-11-28)
+PENDING_SAVE_FIELDS = ("index_process_type",)
 MULTI_FIELDS = ("language", "doc_type", "doc_structure", "doc_scope")
 
 # grid columns that can be sorted, and the stored field each sorts on
@@ -309,6 +311,13 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
     if not can_see(doc, privileges):
         raise DocumentAccessError("document not available")
     fields = _check_curated(curated)
+    for field in PENDING_SAVE_FIELDS:
+        if field not in fields:
+            continue
+        if _code_of(doc) != "save" or doc.get("save_status") != "pending":
+            raise DocumentError(f"{field} can only be changed while a save is pending")
+        if fields[field] not in INDEX_PROCESS_TYPES:
+            raise DocumentError(f"unknown {field}: {fields[field]!r}")
 
     if action is not None:
         if action not in ACTIONS:

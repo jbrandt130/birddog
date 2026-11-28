@@ -16,7 +16,7 @@ const DOC_SCOPES = ["Individual", "Group"];
 const LANGUAGES = ["Czech", "English", "French", "German", "Hebrew", "Hungarian", "Latin", "Polish", "Romanian",
                    "Russian", "Slovak", "Yiddish", "Ukranian"];
 const MULTI = {doc_type: DOC_TYPES, doc_structure: DOC_STRUCTURES, doc_scope: DOC_SCOPES, language: LANGUAGES};
-const CURATED = ["doc_type", "doc_structure", "doc_scope", "language", "filename"];
+const CURATED = ["doc_type", "doc_structure", "doc_scope", "language", "filename", "index_process_type"];
 
 const PROCESS_CODES = {
   new:       {stage: "entry", d: "Entry level: newly imported; awaiting initial review"},
@@ -412,7 +412,17 @@ function pillsHtml(field, values, current) {
 function fld(field, label, body, hint = "") {
   return `<div class="dt-fld d-flex flex-column gap-1" data-fld="${field}"><div class="small fw-semibold">${label}</div>${body}${hint ? `<div class="form-text mt-0">${hint}</div>` : ""}</div>`;
 }
-const fieldTitle = f => ({doc_type: "Doc type", doc_structure: "Structure", doc_scope: "Scope", language: "Language", filename: "File name"})[f] || f;
+const fieldTitle = f => ({doc_type: "Doc type", doc_structure: "Structure", doc_scope: "Scope", language: "Language", filename: "File name", index_process_type: "Indexing"})[f] || f;
+// indexing is curated only while a save is pending (the server enforces it too)
+const indexingEditable = d => eff(d, "process_code") === "save" && d.save_status === "pending";
+function indexingHtml(d) {
+  const cur = eff(d, "index_process_type");
+  return `<div class="d-flex flex-wrap gap-3" role="radiogroup" aria-label="Indexing">${Object.entries(INDEX_PROCESS_TEXT).map(([v, t]) => `
+    <div class="form-check form-check-inline mb-0 me-0">
+      <input class="form-check-input" type="radio" name="dt-ed-index" id="dt-ed-index-${v}" value="${v}" ${cur === v ? "checked" : ""}>
+      <label class="form-check-label small" for="dt-ed-index-${v}">${esc(t)}</label>
+    </div>`).join("")}</div>`;
+}
 
 // ---------- toolbar (top of the grid) ----------
 // Row 1: only the actions every target document allows (they depend on the
@@ -472,7 +482,7 @@ function applyChanges() {
   }
   const withEdits = [...state.pending.keys()].map(docById).filter(Boolean);
   if (!withEdits.length) return render();
-  const show = v => Array.isArray(v) ? (v.length ? v.join(", ") : "(none)") : (v === "" || v === null || v === undefined ? "(empty)" : v);
+  const show = v => Array.isArray(v) ? (v.length ? v.join(", ") : "(none)") : (v === "" || v === null || v === undefined ? "(empty)" : (INDEX_PROCESS_TEXT[v] || v));
   $("dt-apply-body").innerHTML = withEdits.map(d => {
     const p = state.pending.get(d.id), fields = CURATED.filter(f => f in p);
     return fields.map((f, i) => `<tr>
@@ -614,6 +624,7 @@ function renderEditor() {
         ${fld("doc_scope", "Scope", pillsHtml("doc_scope", DOC_SCOPES, eff(d, "doc_scope")))}
         ${fld("language", "Language", pillsHtml("language", LANGUAGES, eff(d, "language")))}
         ${fld("filename", "File name", `<input class="form-control form-control-sm dt-mono" id="dt-ed-filename" value="${esc(eff(d, "filename"))}">`)}
+        ${indexingEditable(d) ? fld("index_process_type", "Indexing", indexingHtml(d), "Can be changed until the save is scheduled.") : ""}
       </div>
       ${eff(d, "anomaly") ? `<div class="alert alert-warning py-2 mb-0 small"><i class="bi bi-exclamation-triangle-fill"></i> <strong>Anomaly:</strong> ${esc(eff(d, "anomaly_comment")) || "(no comment)"}</div>` : ""}
     </div>`;
@@ -632,6 +643,7 @@ function renderEditor() {
     after();
   });
   $("dt-ed-filename").oninput = e => { setField(d, "filename", e.target.value); after(); };
+  ed.querySelectorAll('input[name="dt-ed-index"]').forEach(r => r.onchange = () => { setField(d, "index_process_type", r.value); after(); });
   ed.querySelectorAll(".dt-open-page").forEach(a => a.onclick = e => {
     e.preventDefault();
     if (typeof load_page_by_title === "function") { load_page_by_title(a.dataset.title); show_tab("nav-browse-tab"); }
