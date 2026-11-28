@@ -35,8 +35,16 @@ class VisibilityTest(unittest.TestCase):
         self.assertEqual(visible_codes(REVIEW), ["check", "review"])
         self.assertEqual(visible_codes(ESCALATE), ["check", "review", "escalate"])
         self.assertEqual(visible_codes(ADMIN),
-                         ["new", "check", "review", "escalate", "reject", "defer", "save", BLANK])
+                         ["new", "check", "postpone", "review", "escalate", "reject", "defer", "save", BLANK])
         self.assertNotIn("duplicate", visible_codes(ADMIN))
+
+    def test_postpone_only_for_doc_admin(self):
+        for privileges in (CHECK, REVIEW, ESCALATE):
+            self.assertNotIn("postpone", visible_codes(privileges))
+            self.assertFalse(can_see(doc("postpone"), privileges))
+        self.assertTrue(can_see(doc("postpone"), ADMIN))
+        with self.assertRaises(DocumentAccessError):
+            list_filter(ESCALATE, process_code="postpone")
 
     def test_privileges_combine_and_ignore_others(self):
         self.assertEqual(visible_codes(["doc_check", "doc_review", "site_admin"]), ["check", "review"])
@@ -101,12 +109,13 @@ class ListFilterTest(unittest.TestCase):
 class ActionsTest(unittest.TestCase):
 
     def test_allowed_actions(self):
-        self.assertEqual(allowed_actions(doc(None)), ["check", "reject", "defer", "save", "anomaly"])
-        self.assertEqual(allowed_actions(doc("new")), ["check", "reject", "defer", "save", "anomaly"])
-        self.assertEqual(allowed_actions(doc("check")), ["review", "reject", "defer", "save", "anomaly"])
-        self.assertEqual(allowed_actions(doc("review")), ["escalate", "reject", "defer", "save", "anomaly"])
-        self.assertEqual(allowed_actions(doc("escalate")), ["reject", "defer", "save", "anomaly"])
+        self.assertEqual(allowed_actions(doc(None)), ["check", "reject", "defer", "postpone", "save", "anomaly"])
+        self.assertEqual(allowed_actions(doc("new")), ["check", "reject", "defer", "postpone", "save", "anomaly"])
+        self.assertEqual(allowed_actions(doc("check")), ["review", "reject", "defer", "postpone", "save", "anomaly"])
+        self.assertEqual(allowed_actions(doc("review")), ["escalate", "reject", "defer", "postpone", "save", "anomaly"])
+        self.assertEqual(allowed_actions(doc("escalate")), ["reject", "defer", "postpone", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("reject")), ["check", "save", "anomaly"])
+        self.assertEqual(allowed_actions(doc("postpone")), ["check", "reject", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("defer")), ["check", "reject", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("save")), ["anomaly"])
         self.assertEqual(allowed_actions(doc("duplicate")), ["anomaly"])
@@ -133,11 +142,23 @@ class PlanUpdateTest(unittest.TestCase):
         self.assertEqual(plan_update(doc("check", comments="old"), CHECK, action="review", comment="ok"),
                          {"process_code": "review", "comments": "old\nok"})
 
-    def test_save_sets_pending_and_status(self):
+    def test_save_sets_pending_and_index_process_type(self):
         self.assertEqual(plan_update(doc("check"), CHECK, action="save"),
-                         {"process_code": "save", "save_pending": True, "save_status": "externally_indexed"})
-        self.assertEqual(plan_update(doc("check"), CHECK, action="save", extract=False)["save_status"],
-                         "not_indexed")
+                         {"process_code": "save", "save_status": "pending",
+                          "index_process_type": "externally_indexed"})
+        for kind in ("internally_indexed", "not_indexed"):
+            self.assertEqual(plan_update(doc("check"), CHECK, action="save",
+                                         index_process_type=kind)["index_process_type"], kind)
+        with self.assertRaises(DocumentError):
+            plan_update(doc("check"), CHECK, action="save", index_process_type="pending")
+
+    def test_postpone_back_to_check(self):
+        self.assertEqual(plan_update(doc("postpone"), ADMIN, action="check"), {"process_code": "check"})
+        with self.assertRaises(DocumentError):
+            plan_update(doc("postpone"), ADMIN, action="defer")
+
+    def test_postpone_action(self):
+        self.assertEqual(plan_update(doc("check"), CHECK, action="postpone"), {"process_code": "postpone"})
 
     def test_anomaly_flag_and_clear(self):
         self.assertEqual(plan_update(doc("check"), CHECK, action="anomaly", anomaly_comment=" bad scan "),

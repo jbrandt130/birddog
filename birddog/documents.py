@@ -32,19 +32,21 @@ from birddog.abstract_database import And, Or
 
 BLANK = ""   # stands for a blank process_code in filters and actions
 
-PROCESS_CODES = ("new", "duplicate", "check", "review", "escalate", "reject", "defer", "save")
+PROCESS_CODES = ("new", "duplicate", "check", "postpone", "review", "escalate", "reject", "defer", "save")
 END_CODES = ("reject", "defer", "save")
 
-# process-code actions offered from each code (user, 2026-11-22). Flag/clear
-# anomaly is offered for every code on top of these. "check" from reject or
-# defer is shown as "Back to check".
+# process-code actions offered from each code (user, 2026-11-28). Flag/clear
+# anomaly is offered for every code on top of these. "check" from reject,
+# defer or postpone is shown as "Back to check". Only doc_admin sees
+# postponed documents, so postponing takes a document out of other users' lists.
 CODE_ACTIONS = {
-    BLANK:      ("check", "reject", "defer", "save"),
-    "new":      ("check", "reject", "defer", "save"),
-    "check":    ("review", "reject", "defer", "save"),
-    "review":   ("escalate", "reject", "defer", "save"),
-    "escalate": ("reject", "defer", "save"),
+    BLANK:      ("check", "reject", "defer", "postpone", "save"),
+    "new":      ("check", "reject", "defer", "postpone", "save"),
+    "check":    ("review", "reject", "defer", "postpone", "save"),
+    "review":   ("escalate", "reject", "defer", "postpone", "save"),
+    "escalate": ("reject", "defer", "postpone", "save"),
     "reject":   ("check", "save"),
+    "postpone": ("check", "reject", "save"),
     "defer":    ("check", "reject", "save"),
     "save":     (),
 }
@@ -55,7 +57,7 @@ VISIBLE_CODES = {
     "doc_check": ("check",),
     "doc_review": ("check", "review"),
     "doc_escalate": ("check", "review", "escalate"),
-    "doc_admin": ("new", "check", "review", "escalate", "reject", "defer", "save", BLANK),
+    "doc_admin": ("new", "check", "postpone", "review", "escalate", "reject", "defer", "save", BLANK),
 }
 # documents ready for curation; applied to every list, on top of the
 # privilege filter. Opening or changing a document does not re-check these:
@@ -69,11 +71,16 @@ IMPLICIT_FILTERS = (
     ("dupes_checked", "eq", True),
 )
 
+# how a saved document is to be indexed: the Save dialog's choice, written to
+# index_process_type; save_status "pending" marks the file for the upload
+INDEX_PROCESS_TYPES = ("externally_indexed", "internally_indexed", "not_indexed")
+DEFAULT_INDEX_PROCESS_TYPE = "externally_indexed"
+
 # privileges that see anomaly-flagged documents
 ANOMALY_PRIVILEGES = ("doc_escalate", "doc_admin")
 
 ANOMALY_ACTIONS = ("anomaly", "clear_anomaly")
-ACTIONS = ("check", "review", "escalate") + END_CODES + ANOMALY_ACTIONS
+ACTIONS = ("check", "review", "escalate", "postpone") + END_CODES + ANOMALY_ACTIONS
 
 # fields a user edits directly (process_code, anomaly and comments change
 # only through actions and appended comment text)
@@ -242,7 +249,7 @@ def _check_curated(curated):
     return fields
 
 def plan_update(doc, privileges, action=None, curated=None, comment=None,
-                anomaly_comment=None, extract=True):
+                anomaly_comment=None, index_process_type=DEFAULT_INDEX_PROCESS_TYPE):
     """
     Work out the fields to write for one document. Values for the select
     fields are checked against the Schema by the database on write.
@@ -255,7 +262,7 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
         comment:         text appended to comments (any request may carry one)
         anomaly_comment: required for the "anomaly" action; replaces the
                          anomaly comment
-        extract:         for "save": the "Extract for indexing" choice
+        index_process_type: for "save": one of INDEX_PROCESS_TYPES
 
     Returns {field: value} (empty if nothing changes). The caller adds the key.
 
@@ -282,8 +289,9 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
         else:
             fields["process_code"] = action
             if action == "save":
-                fields.update(save_pending=True,
-                              save_status="externally_indexed" if extract else "not_indexed")
+                if index_process_type not in INDEX_PROCESS_TYPES:
+                    raise DocumentError(f"unknown index_process_type: {index_process_type!r}")
+                fields.update(save_status="pending", index_process_type=index_process_type)
 
     if comment is not None and not isinstance(comment, str):
         raise DocumentError("comment must be text")
@@ -306,7 +314,7 @@ LIST_FIELDS = (
     "page_native_description", "page_description",
     "years", "page_count", "byte_size", "doc_type", "doc_structure",
     "doc_scope", "language", "filename", "availability", "save_status",
-    "save_pending", "level", "location_status", "num_locations",
+    "index_process_type", "level", "location_status", "num_locations",
     "CreatedAt", "UpdatedAt",
 )
 LOCATION_FIELDS = ("location_id", "modern_location_name", "region", "c2000_country",
@@ -395,7 +403,7 @@ def get_document(db, privileges, record_id):
     return result
 
 def update_documents(db, privileges, ids, action=None, curated=None, comment=None,
-                     anomaly_comment=None, extract=True):
+                     anomaly_comment=None, index_process_type=DEFAULT_INDEX_PROCESS_TYPE):
     """
     Apply one request (curated edits, an action and/or a comment) to each of
     the documents. All-or-none for rule checks: if any document refuses, no
@@ -408,7 +416,8 @@ def update_documents(db, privileges, ids, action=None, curated=None, comment=Non
     changes = []
     for doc in docs:
         fields = plan_update(doc, privileges, action=action, curated=curated, comment=comment,
-                             anomaly_comment=anomaly_comment, extract=extract)
+                             anomaly_comment=anomaly_comment,
+                             index_process_type=index_process_type)
         if fields:
             changes.append({"url": doc["url"], **fields})
     if not changes:

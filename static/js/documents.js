@@ -22,6 +22,7 @@ const PROCESS_CODES = {
   new:       {stage: "entry", d: "Entry level: newly imported; awaiting initial review"},
   duplicate: {stage: "entry", d: "Entry level or end state: already retained elsewhere"},
   check:     {stage: "mid",   d: "Midstream: basic check of automatic data (type/scope/location/etc.)"},
+  postpone:  {stage: "mid",   d: "Midstream: check later on (stays in checking process, but not as important)"},
   review:    {stage: "mid",   d: "Midstream: requires skilled language/content review"},
   escalate:  {stage: "mid",   d: "Midstream: requires specialized review"},
   reject:    {stage: "off",   d: "End state: no Jewish content"},
@@ -228,14 +229,13 @@ function renderFilters() {
   const codes = state.codes;
   const showCodes = codes.length > 1;
   $("dt-pc-label").hidden = $("dt-pc-filter").hidden = !showCodes;
-  $("dt-pc-filter").innerHTML = codes.map(c => `
-    <div class="form-check form-check-inline mb-0 me-0" title="${esc((PROCESS_CODES[c] || {}).d || "No process code")}">
-      <input class="form-check-input" type="radio" name="dt-pcf" id="dt-pcf-${esc(c || "blank")}" value="${esc(c)}" ${prefs.pcFilter === c ? "checked" : ""}>
-      <label class="form-check-label small" for="dt-pcf-${esc(c || "blank")}">${esc(codeName(c))}</label>
-    </div>`).join("");
-  document.querySelectorAll('input[name="dt-pcf"]').forEach(r => r.onchange = () => {
-    guard(() => { prefs.pcFilter = r.value; savePrefs(); reload(); }, renderFilters);
-  });
+  const pcDesc = c => (PROCESS_CODES[c] || {}).d || "No process code";
+  const sel = $("dt-pc-filter");
+  sel.innerHTML = codes.map(c =>
+    `<option value="${esc(c)}" title="${esc(pcDesc(c))}" ${prefs.pcFilter === c ? "selected" : ""}>${esc(codeName(c))}</option>`).join("");
+  sel.title = pcDesc(sel.value);
+  // Cancel in the unsaved-changes prompt re-renders, putting the old code back
+  sel.onchange = () => guard(() => { prefs.pcFilter = sel.value; savePrefs(); reload(); }, renderFilters);
   $("dt-anomaly-wrap").hidden = !state.seesAnomalies;
   $("dt-anomaly-only").checked = !!prefs.anomalyOnly;
   $("dt-filter-row").classList.toggle("d-none", !showCodes && !state.seesAnomalies);
@@ -392,9 +392,10 @@ const TOOLBAR_ACTIONS = [
   {act: "check",    label: "Check",    cls: "btn-outline-primary", from: ["", "new"]},
   {act: "review",   label: "Review",   cls: "btn-outline-primary"},
   {act: "escalate", label: "Escalate", cls: "btn-outline-primary"},
-  {act: "check",    label: `<i class="bi bi-chevron-left"></i>Back to check`, cls: "btn-outline-secondary", from: ["reject", "defer"], title: "Send back to check"},
+  {act: "check",    label: `<i class="bi bi-chevron-left"></i>Back to check`, cls: "btn-outline-secondary", from: ["reject", "defer", "postpone"], title: "Send back to check"},
   {act: "reject",   label: "Reject",   cls: "btn-outline-warning dt-btn-reject"},
   {act: "defer",    label: "Defer",    cls: "btn-outline-secondary"},
+  {act: "postpone", label: "Postpone", cls: "btn-outline-secondary"},
   {act: "save",     label: "Save",     cls: "btn-outline-success"},
 ];
 // documents the buttons act on: the ticked rows, else the focused one
@@ -755,8 +756,8 @@ function openAction(docs, act) {
     $("dt-action-text-hint").textContent = `Added on a new line after ${one ? "the document's" : "each document's"} current comments. Clear it to add no comment.`;
   }
   $("dt-action-text-row").hidden = isClear;   // as in the mockup: clearing takes no text
-  $("dt-action-extract-row").hidden = act !== "save";
-  $("dt-action-extract").checked = true;
+  $("dt-action-index-row").hidden = act !== "save";
+  $("dt-action-index-ext").checked = true;   // default every time the dialog opens
   $("dt-action-error").classList.add("d-none");
   $("dt-action-confirm").className = "btn " + (act === "reject" ? "btn-warning" : isAnom ? "btn-danger" : "btn-primary");
   $("dt-action-confirm").textContent = isClear ? "Clear anomaly" : isAnom ? "Flag anomaly" : `Confirm ${act}`;
@@ -774,7 +775,7 @@ async function confirmAction() {
   // a comment that is only the untouched stamp still records who did what
   const comment = !isAnom && act !== "clear_anomaly" && text.trim() ? text.trim() : undefined;
   const body = isAnom ? {action: act, anomaly_comment: text.trim()}
-    : {action: act, ...(comment ? {comment} : {}), ...(act === "save" ? {extract: $("dt-action-extract").checked} : {})};
+    : {action: act, ...(comment ? {comment} : {}), ...(act === "save" ? {index_process_type: document.querySelector('input[name="dt-action-index"]:checked').value} : {})};
   $("dt-action-confirm").disabled = true;
   try {
     await commit(docs, body);

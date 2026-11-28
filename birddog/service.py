@@ -904,7 +904,7 @@ def get_document(user, record_id):
 @app.route('/documents', methods=['POST'])
 @login_required
 def update_documents(user):
-    # body: {ids, action?, curated?, comment?, anomaly_comment?, extract?}
+    # body: {ids, action?, curated?, comment?, anomaly_comment?, index_process_type?}
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({'error': 'Expected a JSON object'}), 400
@@ -915,7 +915,7 @@ def update_documents(user):
             curated=data.get('curated'),
             comment=data.get('comment'),
             anomaly_comment=data.get('anomaly_comment'),
-            extract=bool(data.get('extract', True)))
+            index_process_type=data.get('index_process_type') or documents.DEFAULT_INDEX_PROCESS_TYPE)
         _logger.info(f"documents: {_hide(user.email)} {data.get('action') or 'edit'} "
                      f"{len(changed)} document(s)")
         return {'documents': changed}
