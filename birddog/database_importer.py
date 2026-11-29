@@ -536,7 +536,7 @@ def get_cell_link_or_str(ws, cell_addr: str, import_message: str,
         first_item = result[0]
         result = parse_http_list(first_item)
         if len(result) > 1:
-            _logger.warning(f"{len(result)} links in cell {cell_addr}")
+            _logger.info(f"{len(result)} links in cell {cell_addr}")
         elif result[0] and used_contents and result[0].upper().startswith('HTTP') and '4' not in cell_addr:
             #Oxana asks not to issue this message for links in cell B4
             mess = f"no document link in cell {cell_addr}, using the cell contents '{result[0]}'"
@@ -2425,7 +2425,7 @@ def process_dir(dir_path, actually_write=True):
 #testing
 if __name__ == "__main__":
 #    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DAKO-D-general-wiki-20261124.xlsx"
-    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-D-wiki-20261124b.xlsx"
-    import_spreadsheet(filepath, True)
-#    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
-#    process_dir(_dir_path)
+#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-D-wiki-20261124b.xlsx"
+#    import_spreadsheet(filepath, True)
+    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
+    process_dir(_dir_path)
