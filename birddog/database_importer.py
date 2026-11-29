@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse, urlunparse
 
 from openpyxl import load_workbook
 
-from birddog.abstract_database import FailedIO, InvalidFieldValue
+from birddog.abstract_database import And, FailedIO, InvalidFieldValue
 from birddog.log import get_logger
 from birddog.utility import UKR_TO_LAT
 
@@ -2383,22 +2383,67 @@ def import_spreadsheet(sw_filepath, actually_write=True):
         output_docs[doc["url"]]["Id"] = doc_id
 
     # Step 8: link pages to docs
+    page_links = {}
+    page_titles = {}
     for page_url, linked_docs in doc_link_dict.items():
         page_id = page_dict[page_url]["Id"]
-        page_title = page_dict[page_url]["title"]
-        linked_ids = [output_docs[d["url"]]["Id"] for d in linked_docs]
-        _logger.info(f"Adding doc links for {page_title} ({page_id}): {linked_ids}")
-        try:
-            retry_on_transient_error(
-                db.create_links,
-                "Pages",
-                "doc_links",
-                page_id,
-                linked_ids)
-        except FailedIO as e:
-            _logger.error(f"Failed to link docs for {page_title} ({page_id}): {e}")
+        page_titles[page_id] = page_dict[page_url]["title"]
+        page_links[page_id] = [output_docs[d["url"]]["Id"] for d in linked_docs]
+    link_pages_to_docs(db, page_links, page_titles)
 
     timer.report()  # See average time spent in DB functions
+
+
+_LINK_CHECK_CHUNK = 100   # page ids per "which already have doc links?" query
+
+def link_pages_to_docs(db, page_links, page_titles=None):
+    """
+    Link each page to its documents: page_links is {page Id: [document Ids]}.
+
+    Pages with no doc links yet are linked in bulk (set_links: one request
+    per 100 pages instead of one per page). set_links replaces a page's whole
+    link set, so a page that already has doc links (from an earlier sheet of
+    the same archive, or an earlier update) is added to one at a time with
+    create_links, as before, and keeps its existing links.
+    """
+    if not page_links:
+        return
+    page_titles = page_titles or {}
+    ids = list(page_links)
+    linked = set()
+    try:
+        for i in range(0, len(ids), _LINK_CHECK_CHUNK):
+            chunk = ids[i:i + _LINK_CHECK_CHUNK]
+            cursor = None
+            while True:
+                recs, cursor = retry_on_transient_error(
+                    db.scan, "Pages", limit=_LINK_CHECK_CHUNK, cursor=cursor, fields=["Id"],
+                    where=And(("Id", "in", chunk), ("doc_links", "notblank", None)))
+                linked.update(r["Id"] for r in recs)
+                if not cursor:
+                    break
+    except FailedIO as e:
+        # can't tell which pages are empty: link them all one at a time
+        _logger.error(f"Couldn't check existing doc links ({e}); linking pages one at a time")
+        linked = set(ids)
+
+    fresh = {pid: targets for pid, targets in page_links.items() if pid not in linked}
+    if fresh:
+        _logger.info(f"Adding doc links for {len(fresh)} pages in bulk")
+        try:
+            retry_on_transient_error(db.set_links, "Pages", "doc_links", fresh)
+        except FailedIO as e:
+            # nothing is lost by redoing them one by one: create_links only adds
+            _logger.error(f"Bulk doc linking failed ({e}); linking those pages one at a time")
+            linked.update(fresh)
+
+    for page_id in (pid for pid in page_links if pid in linked):
+        title = page_titles.get(page_id, page_id)
+        _logger.info(f"Adding doc links for {title} ({page_id}): {page_links[page_id]}")
+        try:
+            retry_on_transient_error(db.create_links, "Pages", "doc_links", page_id, page_links[page_id])
+        except FailedIO as e:
+            _logger.error(f"Failed to link docs for {title} ({page_id}): {e}")
 
 
 def process_dir(dir_path, actually_write=True):

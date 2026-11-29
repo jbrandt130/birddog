@@ -271,6 +271,35 @@ class TestDatabase(unittest.TestCase):
         self.assertNotIn(parent_id, owning_links2)
 
 
+    def test_set_links_replaces_link_sets_in_bulk(self):
+        pages = [{"title": self._mk_page_title(f"sl_{i}"), "url": self._mk_page_url(f"sl_{i}")}
+                 for i in range(3)]
+        pids = self.db.write("Pages", pages)
+        self.created_page_ids.extend(pids)
+        docs = [{"url": self._mk_doc_link(100 + i)} for i in range(30)]
+        dids = self.db.write("Documents", docs)
+        self.created_doc_ids.extend(dids)
+
+        # more than 25 targets (v3 reads cap nested lists there) and a repeat
+        self.db.set_links("Pages", "doc_links", {pids[0]: dids[:28] + [dids[0]], pids[1]: [dids[28]]})
+        self.assertEqual(sorted(self.db.get_links("Pages", "doc_links", pids[0])), sorted(dids[:28]))
+        self.assertEqual(self.db.get_links("Pages", "doc_links", pids[1]), [dids[28]])
+        self.assertEqual(self.db.get_links("Documents", "owning_pages", dids[28]), [pids[1]])
+
+        # it replaces: pids[1] loses dids[28]; pids[0] is untouched
+        self.db.set_links("Pages", "doc_links", {pids[1]: [dids[29]]})
+        self.assertEqual(self.db.get_links("Pages", "doc_links", pids[1]), [dids[29]])
+        self.assertEqual(len(self.db.get_links("Pages", "doc_links", pids[0])), 28)
+
+        # pages with and without links can be told apart in one query
+        from birddog.abstract_database import And
+        recs, _ = self.db.scan("Pages", limit=10, fields=["Id"],
+                               where=And(("Id", "in", pids), ("doc_links", "notblank", None)))
+        self.assertEqual(sorted(r["Id"] for r in recs), sorted(pids[:2]))
+
+        with self.assertRaises(InvalidFieldName):
+            self.db.set_links("Pages", "no_such_field", {pids[2]: [dids[0]]})
+
     def test_parallel_read_correctness(self):
         """
         Verifies parallelized read preserves input order, maps missing IDs to {},

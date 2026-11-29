@@ -76,6 +76,9 @@ _NOCODB_BASE_ID               = _NOCODB_CONFIG["base_id"]
 _NOCODB_API_DELAY             = _NOCODB_CONFIG["api_delay"]
 _NOCODB_BATCH_SIZE            = _NOCODB_CONFIG["batch_size"]
 _NOCODB_EDIT_LINK_BATCH_SIZE  = _NOCODB_CONFIG["edit_link_batch_size"]
+# records per v3 write request: NocoDB refuses more ("Maximum 10 entities
+# are allowed per request", ERR_MAX_PAYLOAD_LIMIT_EXCEEDED)
+_NOCODB_V3_WRITE_BATCH_SIZE   = 10
 # max target ids per filtered get_links() request -- keeps the "Id in (...)" filter
 # comfortably inside URL length limits and within one 100-row page of results
 _GET_LINKS_TARGET_CHUNK_SIZE = 100
@@ -1652,6 +1655,33 @@ class NocoDBDatabase(Database):
         self._edit_link(
             table_name, link_field, source_record, target_records,
             "POST")
+
+    @timer.timed
+    def set_links(self, table_name, link_field, links):
+        """
+        Replace the whole link set of many source records, in bulk: one v3
+        PATCH per 10 source records (NocoDB's limit), where create_links()
+        needs a request per source record. Links a source record had to anything not
+        listed are REMOVED (the v3 API replaces a link field's value), so use
+        create_links() to add to a record that may already have links.
+
+        Args:
+            links: {source record_id: list of target record_ids}
+
+        Errors:
+            - InvalidTableName
+            - InvalidFieldName
+            - FailedIO
+        """
+        table_id = self._table_id(table_name)
+        self._field_id(table_name, link_field)   # InvalidFieldName for a bad field
+        url = self._records_url_v3(table_id)
+        items = [(source, sorted(set(targets))) for source, targets in links.items()]
+        with LogService("NocoDB", "set_links", size=sum(len(t) for _, t in items)):
+            for i in range(0, len(items), _NOCODB_V3_WRITE_BATCH_SIZE):
+                payload = [{"id": source, "fields": {link_field: [{"id": t} for t in targets]}}
+                           for source, targets in items[i:i + _NOCODB_V3_WRITE_BATCH_SIZE]]
+                self._fetch(url, json=payload, method="PATCH")
 
     def delete_links(self, table_name, link_field, source_record, target_records):
         """

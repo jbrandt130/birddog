@@ -485,6 +485,33 @@ class Database:
         """
         raise NotImplementedError
 
+    def set_links(self, table_name, link_field, links):
+        """
+        Replace the whole link set of many source records, in bulk.
+
+        Args:
+            table_name:
+                Logical name of the source table that owns the relation field.
+
+            link_field:
+                Name of the relation field on the source table.
+
+            links:
+                {source record_id: list of target record_ids}.
+
+        Semantics:
+            - Each source record ends up linked to exactly its listed targets;
+              links it had to anything else are REMOVED. Use create_links()
+              to add to a record that may already have links.
+            - Idempotent, so safe to retry.
+
+        Errors:
+            - InvalidTableName
+            - InvalidFieldName
+            - FailedIO
+        """
+        raise NotImplementedError
+
     def delete_links(self, table_name, link_field, source_record, target_records):
         """
         Remove relation link(s) from a source record to one or more target records.

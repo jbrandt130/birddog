@@ -1,4 +1,7 @@
 import unittest
+from unittest import mock
+
+from birddog.abstract_database import FailedIO
 
 from birddog.database_importer import (
     add_case_page,
@@ -11,6 +14,7 @@ from birddog.database_importer import (
     get_doc_links,
     is_totals_row,
     is_url_redlinked,
+    link_pages_to_docs,
     title_from_transliterated_link,
     map_old_doc_type,
     map_old_process_code,
@@ -397,3 +401,61 @@ class TestCaseRowWithoutFile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _LinkDB:
+    """Just enough of a Database for link_pages_to_docs."""
+    def __init__(self, existing=(), fail=None):
+        self.links = {pid: set() for pid in existing}
+        for pid in existing:
+            self.links[pid].add(-1)          # some earlier link
+        self.calls = []
+        self.fail = fail or set()
+
+    def scan(self, table, limit, cursor, fields, where):
+        self.calls.append("scan")
+        if "scan" in self.fail:
+            raise FailedIO("down")
+        ids = where.conditions[0][2]
+        return [{"Id": i} for i in ids if self.links.get(i)], None
+
+    def set_links(self, table, field, links):
+        self.calls.append(("set", sorted(links)))
+        if "set" in self.fail:
+            raise FailedIO("down")
+        for pid, targets in links.items():
+            self.links[pid] = set(targets)
+
+    def create_links(self, table, field, pid, targets):
+        self.calls.append(("create", pid))
+        self.links.setdefault(pid, set()).update(targets)
+
+
+class TestLinkPagesToDocs(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch("birddog.database_importer.time.sleep")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_new_pages_in_bulk_existing_pages_added_to(self):
+        db = _LinkDB(existing=[2])
+        link_pages_to_docs(db, {1: [10, 11], 2: [12], 3: [13]})
+        self.assertEqual(db.calls, ["scan", ("set", [1, 3]), ("create", 2)])
+        self.assertEqual(db.links, {1: {10, 11}, 2: {-1, 12}, 3: {13}})
+
+    def test_bulk_failure_falls_back_to_one_at_a_time(self):
+        db = _LinkDB(fail={"set"})
+        link_pages_to_docs(db, {1: [10], 2: [11]})
+        self.assertEqual([c for c in db.calls if c[0] == "create"], [("create", 1), ("create", 2)])
+        self.assertEqual(db.links, {1: {10}, 2: {11}})
+
+    def test_check_failure_links_one_at_a_time(self):
+        db = _LinkDB(existing=[1], fail={"scan"})
+        link_pages_to_docs(db, {1: [10], 2: [11]})
+        self.assertNotIn("set", [c[0] for c in db.calls if isinstance(c, tuple)])
+        self.assertEqual(db.links, {1: {-1, 10}, 2: {11}})
+
+    def test_nothing_to_link(self):
+        db = _LinkDB()
+        link_pages_to_docs(db, {})
+        self.assertEqual(db.calls, [])
