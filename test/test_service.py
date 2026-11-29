@@ -182,6 +182,17 @@ class TestServiceRoutes(unittest.TestCase):
         with self.client.session_transaction() as sess:
             sess["user"] = {"email": TEST_EMAIL, "name": TEST_NAME}
 
+    def test_requests_are_interactive_for_the_throttle(self):
+        from birddog import fetch
+        seen = []
+        def view():
+            seen.append(fetch.is_interactive())
+            return "ok"
+        with patch.dict(app.view_functions, {"metrics_dashboard": view}):
+            self.assertEqual(self.client.get("/metrics").status_code, 200)
+        self.assertEqual(seen, [True])
+        self.assertFalse(fetch.is_interactive())
+
     def test_get_current_user_error_paths(self):
         # No session
         with app.test_request_context("/"):

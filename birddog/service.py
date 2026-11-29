@@ -42,6 +42,7 @@ from birddog.wiki import (
     )
 from birddog.user import User, SITE_ADMIN
 from birddog import documents
+from birddog import fetch
 from birddog.abstract_database import FailedIO, InvalidFieldName, InvalidFieldValue
 from birddog.utility import get_text, system_resource_report
 from birddog.log import (
@@ -1043,6 +1044,19 @@ def pause():
 @app.before_request
 def start_timer():
     g.start_time = time.time()
+    # calls made while serving a page go ahead of background work in the
+    # NocoDB throttle (see fetch.set_interactive)
+    g.interactive_token = fetch.set_interactive(True)
+
+@app.teardown_request
+def end_interactive(exc):
+    token = g.pop("interactive_token", None)
+    if token is not None:
+        try:
+            fetch.reset_interactive(token)
+        except ValueError:
+            # reset from another context: nothing to undo here
+            pass
 
 @app.after_request
 def log_request(response):

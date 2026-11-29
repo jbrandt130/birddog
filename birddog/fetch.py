@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import random
 import re
@@ -13,6 +15,37 @@ from urllib.parse import urlparse
 
 from birddog.log import get_logger
 _logger = get_logger()
+
+# ---------------------------------------------------------------------------
+# interactive requests
+# ---------------------------------------------------------------------------
+
+# True while serving a web request (set by the service for each request).
+# Interactive calls skip a host's long-term budget (target_rps) and, on hosts
+# with interactive_in_flight > 0, use their own concurrency slots, so a page
+# never queues behind background work that has used up the budget. They still
+# respect the host's instantaneous rate limit. A ContextVar is per thread, so
+# work handed to another thread stays background work.
+_interactive = contextvars.ContextVar("birddog_interactive_request", default=False)
+
+def set_interactive(value: bool = True) -> contextvars.Token:
+    """Marks calls from this thread as interactive; pass the returned token
+    to reset_interactive() when the request is done."""
+    return _interactive.set(bool(value))
+
+def reset_interactive(token: contextvars.Token) -> None:
+    _interactive.reset(token)
+
+def is_interactive() -> bool:
+    return _interactive.get()
+
+@contextlib.contextmanager
+def interactive_requests():
+    token = set_interactive(True)
+    try:
+        yield
+    finally:
+        reset_interactive(token)
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -147,12 +180,19 @@ def _retry_after_hint(response) -> Optional[float]:
 #   sustained throughput against an external budget (e.g. a monthly API call
 #   quota) regardless of how generously the vendor's own rate limit behaves.
 #   None (default) disables this second gate entirely for the host.
+#   Interactive calls (see set_interactive) are not held back by it, but
+#   still count against it.
 #
 # target_capacity
 #   Token bucket capacity (number of requests) for the target_rps budget
 #   bucket. Bounds how large a burst can be taken against the long-term
 #   average before throughput is clamped down to target_rps. Ignored when
 #   target_rps is None.
+#
+# interactive_in_flight
+#   Concurrency slots kept for interactive calls, on top of max_in_flight.
+#   0 (default): interactive calls share max_in_flight with everything else
+#   (for hosts whose concurrency limit is the vendor's, e.g. Wikimedia).
 
 @dataclass(frozen=True)
 class HostProfile:
@@ -186,6 +226,9 @@ class HostProfile:
     # long-term average budget cap (independent of AIMD rate_rps); see above
     target_rps: Optional[float] = None
     target_capacity: float = 0.0
+
+    # concurrency slots reserved for interactive calls; see above
+    interactive_in_flight: int = 0
 
 # HostState field reference
 #
@@ -249,6 +292,8 @@ class HostState:
 
     transient_err_times: list[float] = field(default_factory=list)
     sem: threading.Semaphore = field(default_factory=lambda: threading.Semaphore(1))
+    # interactive calls' own slots (None when the profile reserves none)
+    interactive_sem: Optional[threading.Semaphore] = None
 
     # actual throughput tracking
     completed: int = 0
@@ -264,19 +309,20 @@ class HostState:
 # ---------------------------------------------------------------------------
 
 class Lease:
-    __slots__ = ("_throttle", "_host_key", "_released", "_has_sem")
+    __slots__ = ("_throttle", "_host_key", "_released", "_sem")
 
-    def __init__(self, throttle: "AdaptiveThrottle", host_key: str, *, has_sem: bool = True):
+    def __init__(self, throttle: "AdaptiveThrottle", host_key: str,
+                 sem: Optional[threading.Semaphore] = None):
         self._throttle = throttle
         self._host_key = host_key
         self._released = False
-        self._has_sem = has_sem
+        self._sem = sem
 
     def release(self) -> None:
         if not self._released:
             self._released = True
-            if self._has_sem:
-                self._throttle._release(self._host_key)
+            if self._sem is not None:
+                self._sem.release()
 
     def __enter__(self) -> "Lease":
         return self
@@ -387,6 +433,8 @@ class AdaptiveThrottle:
                 tokens=prof.bucket_capacity,
                 last_increase_ts=_now(),
                 sem=threading.Semaphore(prof.max_in_flight),
+                interactive_sem=(threading.Semaphore(prof.interactive_in_flight)
+                                 if prof.interactive_in_flight > 0 else None),
                 budget_tokens=(prof.target_capacity if prof.target_rps is not None else 0.0),
             )
             self._hosts[host_key] = st
@@ -414,12 +462,13 @@ class AdaptiveThrottle:
         RateLimitedError instead of sleeping through a host block (Retry-After or
         block()) that has longer than max_wait seconds left to run."""
         host_key = self.key_from(url_or_key)
+        interactive = _interactive.get()
 
         with self._lock:
             st = self._get_state(host_key)
             if st.profile.unthrottled:
-                return Lease(self, host_key, has_sem=False)
-            sem = st.sem
+                return Lease(self, host_key)
+            sem = st.interactive_sem if interactive and st.interactive_sem else st.sem
 
         sem.acquire()
 
@@ -440,13 +489,15 @@ class AdaptiveThrottle:
 
                         target_rps = st.profile.target_rps
                         has_primary = st.tokens >= 1.0
-                        has_budget = target_rps is None or st.budget_tokens >= 1.0
+                        # interactive calls are counted against the budget
+                        # but never wait for it
+                        has_budget = target_rps is None or interactive or st.budget_tokens >= 1.0
 
                         if has_primary and has_budget:
                             st.tokens -= 1.0
                             if target_rps is not None:
                                 st.budget_tokens -= 1.0
-                            return Lease(self, host_key)
+                            return Lease(self, host_key, sem)
 
                         waits = []
                         if not has_primary:
@@ -465,12 +516,6 @@ class AdaptiveThrottle:
         except Exception:
             sem.release()
             raise
-
-    def _release(self, host_key: str) -> None:
-        with self._lock:
-            st = self._hosts.get(host_key)
-            if st:
-                st.sem.release()
 
     # ---------------------------------------------------------------------
     # reporting
@@ -718,6 +763,9 @@ PROFILES: Dict[str, HostProfile] = {
         burst_error_window_s=30.0, burst_error_threshold=3, burst_md=0.7, burst_cooldown_s=(2.0, 5.0),
         max_in_flight=4,
         target_rps=100.0 / 60.0, target_capacity=500.0,
+        # web requests get their own slots and skip the budget (see
+        # set_interactive), so pages don't queue behind a deep update
+        interactive_in_flight=2,
     ),
     # Groq chat completions (location extraction). The free tier allows ~30
     # requests/min, but each batched extraction call is up to ~4k tokens, so the
