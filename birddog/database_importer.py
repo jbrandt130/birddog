@@ -1284,6 +1284,11 @@ def check_url_sanity(additional_column: bool, url: str, import_message: str, wik
     return import_message
 
 
+LANGUAGE_ALIASES = {
+    "Russ": "Russian",
+    "Ukranian": "Ukrainian",
+}
+
 def get_language(ws, cell_address, import_message):
     language = get_cell_value(ws[cell_address], False)
     if language:
@@ -1292,8 +1297,8 @@ def get_language(ws, cell_address, import_message):
             import_message = f"{import_message}; languages marked as {language}"
         else:
             parts = re.split(r"[/;,& ]+", language)
-            # replace 'Russ' with 'Russian' in the resulting list
-            language = ['Russian' if s == 'Russ' else s for s in parts]
+            # spreadsheet abbreviations and misspellings -> Documents.language options
+            language = [LANGUAGE_ALIASES.get(s, s) for s in parts]
             _logger.info(f"Found language {language}")
     else:
         language = None

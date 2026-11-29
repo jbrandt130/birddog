@@ -14,7 +14,7 @@ const DOC_TYPES = ["Vitals", "Residence & Identity", "Persecution", "Military", 
 const DOC_STRUCTURES = ["Template", "Narrative"];
 const DOC_SCOPES = ["Individual", "Group"];
 const LANGUAGES = ["Czech", "English", "French", "German", "Hebrew", "Hungarian", "Latin", "Polish", "Romanian",
-                   "Russian", "Slovak", "Yiddish", "Ukranian"];
+                   "Russian", "Slovak", "Yiddish", "Ukrainian"];
 const MULTI = {doc_type: DOC_TYPES, doc_structure: DOC_STRUCTURES, doc_scope: DOC_SCOPES, language: LANGUAGES};
 const CURATED = ["doc_type", "doc_structure", "doc_scope", "language", "filename", "index_process_type"];
 
