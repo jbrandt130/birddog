@@ -387,6 +387,19 @@ class PrivilegesTest(unittest.TestCase):
         self.assertTrue(self._user(db, site_admin=True).has_privilege("site_admin"))
         self.assertEqual(db.calls, [])
 
+    def test_site_admin_implies_doc_admin(self):
+        db = FakeUsersDB([{"email": "cur@example.com", "privileges": ["doc_check"]}])
+        u = self._user(db, site_admin=True)
+        self.assertTrue(u.has_privilege("doc_admin"))
+        self.assertEqual(u.privileges, frozenset({"site_admin", "doc_admin", "doc_check"}))
+        self.assertEqual(u.doc_privileges, frozenset({"doc_check"}))   # table value unchanged
+        self.assertFalse(self._user(db, email="cur@example.com").has_privilege("doc_admin"))
+
+    def test_site_admin_doc_admin_needs_no_database(self):
+        db = FakeUsersDB(fail=user_mod.FailedIO("down"))
+        self.assertTrue(self._user(db, site_admin=True).has_privilege("doc_admin"))
+        self.assertEqual(db.calls, [])
+
     def test_doc_preferences_round_trip(self):
         db = FakeUsersDB()
         u = self._user(db)
@@ -656,7 +669,7 @@ class UserTest(unittest.TestCase):
         reloaded = User.from_dict("admin@example.com", u.to_dict(), runtime=None)
         self.assertTrue(reloaded.site_admin)
         self.assertTrue(reloaded.has_privilege("site_admin"))
-        self.assertEqual(reloaded.privileges, frozenset({"site_admin"}))
+        self.assertEqual(reloaded.privileges, frozenset({"site_admin", "doc_admin"}))
 
     def test_legacy_role_maps_to_site_admin(self):
         # accounts saved before privileges carry a role instead

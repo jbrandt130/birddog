@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
   <link href="https://cdn.jsdelivr.net/npm/@yaireo/tagify/dist/tagify.css" rel="stylesheet">
   {% if documents_tab %}<link href="static/css/documents.css" rel="stylesheet">{% endif %}
+  <link href="static/css/help.css" rel="stylesheet">
 
   <!-- make active tab obvious -->
   <style>
@@ -114,7 +115,7 @@
             <a class="nav-link {{ 'active' if landing_tab == 'watchlists' else '' }}" id="nav-watchlists-tab" data-bs-toggle="tab" href="#nav-watchlists" role="tab">Watchlists</a>
             <a class="nav-link" id="nav-archives-tab" data-bs-toggle="tab" href="#nav-archives" role="tab">Archives</a>
           {% endif %}
-          <a class="nav-link" id="nav-help-link" href="https://github.com/jbrandt130/birddog/blob/main/docs/help.md" target="birddog_help">Help</a>
+          <a class="nav-link" id="nav-help-tab" data-bs-toggle="tab" href="#nav-help" role="tab">Help</a>
           {% if user.site_admin %}
             <a class="nav-link" id="nav-logs-link" href="/logs" target="birddog_logs">Logs</a>
             <a class="nav-link" id="nav-usage-link" href="/service_usage" target="birddog_usage">Usage</a>
@@ -621,6 +622,24 @@
 </div>
 {% endif %}
 
+<!-- Help Panel (static/js/help.js; pages from static/help via GET /help/<name>) -->
+{% if user %}
+<div class="tab-pane fade" id="nav-help" role="tabpanel">
+  <div class="container mt-4">
+    <div class="row g-4">
+      <nav class="col-md-3" aria-label="Help pages">
+        <div class="list-group help-nav" id="help-nav"></div>
+      </nav>
+      <div class="col-md-9">
+        <div id="help-error" class="alert alert-danger d-none" role="alert"></div>
+        <article id="help-content" class="help-content">
+          <div class="text-center text-body-secondary py-5"><span class="spinner-border spinner-border-sm me-1"></span> Loading help...</div>
+        </article>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
 <!-- Archives Panel -->
 <div class="tab-pane fade" id="nav-archives" role="tabpanel">
   <div class="container mt-4">
@@ -923,5 +942,6 @@
 </script>
 <script src="static/js/birddog.js"></script>
 {% if documents_tab %}<script src="static/js/documents.js"></script>{% endif %}
+{% if user %}<script src="static/js/help.js"></script>{% endif %}
 </body>
 </html>

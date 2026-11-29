@@ -764,7 +764,7 @@ class TestAdminNavLinks(unittest.TestCase):
             self.assertNotIn(href, html)
         # the rest of the logged-in nav is still there
         self.assertIn('id="nav-profile-tab"', html)
-        self.assertIn('id="nav-help-link"', html)
+        self.assertIn('id="nav-help-tab"', html)
 
     def test_nav_ids_are_unique(self):
         html = self._home_html("admin")
@@ -986,3 +986,43 @@ class TestDocumentsRoutes(unittest.TestCase):
         service.users.lookup.return_value.privileges = frozenset()
         self.assertEqual(self.client.get("/documents").status_code, 403)
         self.assertEqual(self.client.get("/documents/5").status_code, 403)
+
+
+class TestHelpRoute(unittest.TestCase):
+    def setUp(self):
+        app.config["TESTING"] = True
+        app.secret_key = "test_secret"
+        service.runtime = _RuntimeStub(state="running")
+        service.runtime.database = None     # no Documents tab
+        service.users = MagicMock()
+        self.client = app.test_client()
+
+    def _login(self, user):
+        service.users.lookup.return_value = user
+        with self.client.session_transaction() as sess:
+            sess["user"] = {"email": TEST_EMAIL, "name": TEST_NAME}
+
+    def test_requires_login(self):
+        self.assertEqual(self.client.get("/help").status_code, 404)
+
+    def test_plain_user_sees_public_pages_only(self):
+        self._login(_mock_user(False))
+        resp = self.client.get("/help")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(body["name"], "README")
+        self.assertEqual([p["name"] for p in body["pages"]], ["README", "getting-started", "browse"])
+        self.assertEqual(self.client.get("/help/admin").status_code, 404)
+        self.assertEqual(self.client.get("/help/watchlists").status_code, 404)
+
+    def test_site_admin_sees_admin_and_watchlists(self):
+        self._login(_mock_user(True))
+        names = [p["name"] for p in self.client.get("/help").get_json()["pages"]]
+        self.assertIn("admin", names)
+        self.assertIn("watchlists", names)
+        self.assertNotIn("documents", names)     # no database, so no Documents tab
+        self.assertEqual(self.client.get("/help/admin").status_code, 200)
+
+    def test_unknown_page(self):
+        self._login(_mock_user(True))
+        self.assertEqual(self.client.get("/help/nope").status_code, 404)

@@ -186,6 +186,8 @@ def _load_preferences(email, preferences):
 SITE_ADMIN = "site_admin"
 DOC_PRIVILEGES = ("doc_check", "doc_review", "doc_escalate", "doc_admin")
 PRIVILEGES = (SITE_ADMIN,) + DOC_PRIVILEGES
+# the doc privilege every site_admin has, whatever the table says
+SITE_ADMIN_IMPLIES = "doc_admin"
 
 _USERS_TABLE = "Birddog Users"
 _USERS_FIELDS = ["email", "name", "privileges", "doc_preferences"]
@@ -321,11 +323,18 @@ class User:
 
     @property
     def privileges(self):
-        return self.doc_privileges | ({SITE_ADMIN} if self._site_admin else frozenset())
+        """Effective privileges: site_admin implies doc_admin (user,
+        2026-11-29), on top of what the Birddog Users table grants. The
+        table value (doc_privileges) is left as stored."""
+        if self._site_admin:
+            return self.doc_privileges | {SITE_ADMIN, SITE_ADMIN_IMPLIES}
+        return self.doc_privileges
 
     def has_privilege(self, privilege):
         if privilege == SITE_ADMIN:
             return self._site_admin   # never needs the database
+        if self._site_admin and privilege == SITE_ADMIN_IMPLIES:
+            return True               # nor does the doc_admin it implies
         return privilege in self.doc_privileges
 
     def get_doc_preferences(self):
