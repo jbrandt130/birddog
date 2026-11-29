@@ -8,7 +8,12 @@ Site admins also have everything in [Watchlists and Alerts](watchlists.md).
 
 ## Granting access
 
-<!-- TODO: describe how privileges are granted (Birddog Users table in NocoDB for doc_*; site_admin in the account record) -->
+There is no screen in Birddog for granting access yet. Privileges are set by hand:
+
+- **Document privileges** (`doc_check`, `doc_review`, `doc_escalate`, `doc_admin`) are set in the **privileges** field of the user's row in the NocoDB **Birddog Users** table. Rows are keyed by email; a user's row is created, with no privileges, the first time they log in. Leave the field empty to remove curation access.
+- **`site_admin`** is stored in the user's account record, not in NocoDB, so admin pages keep working when the database is down.
+
+Each environment (STAGE, PROD) has its own table and account records, so grant access on each one separately.
 
 | Privilege | Gives |
 |---|---|
