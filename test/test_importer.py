@@ -9,6 +9,7 @@ from birddog.database_importer import (
     merge_descriptions,
     doc_link_availability,
     get_doc_links,
+    get_language,
     is_totals_row,
     is_url_redlinked,
     title_from_transliterated_link,
@@ -139,6 +140,24 @@ class _Sheet:
 
     def __getitem__(self, addr):
         return self._cells.get(addr, _Cell())
+
+
+class TestGetLanguage(unittest.TestCase):
+    def _get(self, value):
+        return get_language(_Sheet({"O5": _Cell(value=value)}), "O5", "")
+
+    def test_misspelled_ukrainian_is_corrected(self):
+        self.assertEqual(self._get("English, Ukranian & Hebrew")[0], ["English", "Ukrainian", "Hebrew"])
+
+    def test_correct_spelling_kept(self):
+        self.assertEqual(self._get("Ukrainian/Polish")[0], ["Ukrainian", "Polish"])
+
+    def test_russ_abbreviation(self):
+        self.assertEqual(self._get("Russ")[0], ["Russian"])
+
+    def test_blank_and_various(self):
+        self.assertIsNone(self._get(None)[0])
+        self.assertIsNone(self._get("Various")[0])
 
 
 class TestCanonicalWikiUrlRedlink(unittest.TestCase):
