@@ -770,8 +770,7 @@ class NocoDBDatabase(Database):
         Encode a filter (see abstract_database WHERE_OPS) as a NocoDB v2
         where string. Values may contain commas and balanced parentheses;
         ValueError is raised for values NocoDB cannot express: "~" anywhere,
-        commas inside "in" items, and "%" or "_" in a startswith prefix
-        (LIKE wildcards; NocoDB has no portable escape for them).
+        commas inside "in" items, and an empty startswith prefix.
         """
         validate_where(where_spec)
         return self._encode_where(table_name, where_spec)[0]
@@ -794,7 +793,24 @@ class NocoDBDatabase(Database):
                 parts.append(f"({text})" if compound else text)
                 previous_group = compound
             return f"~{where_spec.op}".join(parts), len(parts) > 1
+        if where_spec[1].lower() == "startswith":
+            return self._encode_startswith(table_name, where_spec), True
         return self._encode_where_condition(table_name, where_spec), False
+
+    def _encode_startswith(self, table_name, condition):
+        """
+        A prefix match as a text range: prefix <= value < prefix with its
+        last character incremented. Not LIKE "prefix%": NocoDB Cloud
+        (2026-11) escapes a "%" in a like value, so that matches nothing
+        there, and a like value without "%" means "contains".
+        """
+        field_name, _, prefix = condition
+        prefix = self._encode_where_value(condition, prefix)
+        if not prefix or ord(prefix[-1]) >= 0x10FFFF:
+            raise ValueError(f"startswith needs a prefix it can bound: {condition!r}")
+        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+        field_id = self._field_id(table_name, field_name)
+        return f"({field_id},gte,{prefix})~and({field_id},lt,{upper})"
 
     def _encode_where_condition(self, table_name, condition):
         field_name, op, value = condition
@@ -815,12 +831,6 @@ class NocoDBDatabase(Database):
                 if "," in item:
                     raise ValueError(f"'in' items cannot contain commas: {condition!r}")
             value = ",".join(items)
-        elif op == "startswith":
-            value = self._encode_where_value(condition, value)
-            if "%" in value or "_" in value:
-                raise ValueError(f"startswith prefix cannot contain '%' or '_': {condition!r}")
-            op = "like"
-            value = f"{value}%"
         else:
             value = self._encode_where_value(condition, value)
         return f"({field_id},{op},{value})"

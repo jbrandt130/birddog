@@ -991,7 +991,9 @@ class TestWhereEncoding(unittest.TestCase):
         self.assertEqual(self.enc(("label", "eq", "a,b_(1923)")), "(cL,eq,a,b_(1923))")
 
     def test_new_ops(self):
-        self.assertEqual(self.enc(("label", "startswith", "A/1/")), "(cL,like,A/1/%)")
+        self.assertEqual(self.enc(("label", "startswith", "A/1/")), "(cL,gte,A/1/)~and(cL,lt,A/10)")
+        # LIKE wildcards are plain characters in a range
+        self.assertEqual(self.enc(("label", "startswith", "A_%")), "(cL,gte,A_%)~and(cL,lt,A_&)")
         self.assertEqual(self.enc(("code", "blank", None)), "(cC,blank)")
         self.assertEqual(self.enc(("code", "notblank", None)), "(cC,notblank)")
 
@@ -1007,7 +1009,7 @@ class TestWhereEncoding(unittest.TestCase):
         where = And(Or(("label", "eq", "A/1"), ("label", "startswith", "A/1/")),
                     ("anomaly", "eq", False))
         self.assertEqual(self.enc(where),
-                         "((cL,eq,A/1)~or(cL,like,A/1/%))~and(cA,notchecked)")
+                         "((cL,eq,A/1)~or((cL,gte,A/1/)~and(cL,lt,A/10)))~and(cA,notchecked)")
         self.assertEqual(self.enc(And(("label", "eq", "x"))), "(cL,eq,x)")
         self.assertEqual(self.enc(Or(And(("label", "eq", "x")), ("code", "blank", None))),
                          "(cL,eq,x)~or(cC,blank)")
@@ -1018,13 +1020,13 @@ class TestWhereEncoding(unittest.TestCase):
         g1 = Or(("code", "eq", "x"), ("code", "eq", "y"))
         g2 = Or(("label", "eq", "P"), ("label", "startswith", "P/"))
         self.assertEqual(self.enc(And(g1, g2)),
-                         "((cC,eq,x)~or(cC,eq,y))~and(cI,notblank)~and((cL,eq,P)~or(cL,like,P/%))")
+                         "((cC,eq,x)~or(cC,eq,y))~and(cI,notblank)~and((cL,eq,P)~or((cL,gte,P/)~and(cL,lt,P0)))")
         self.assertEqual(self.enc(Or(And(("code", "eq", "x"), ("label", "eq", "P")),
                                      And(("code", "eq", "y"), ("label", "eq", "Q")))),
                          "((cC,eq,x)~and(cL,eq,P))~or(cI,blank)~or((cC,eq,y)~and(cL,eq,Q))")
         # a plain condition between groups already separates them
         self.assertEqual(self.enc(And(g1, ("anomaly", "eq", False), g2)),
-                         "((cC,eq,x)~or(cC,eq,y))~and(cA,notchecked)~and((cL,eq,P)~or(cL,like,P/%))")
+                         "((cC,eq,x)~or(cC,eq,y))~and(cA,notchecked)~and((cL,eq,P)~or((cL,gte,P/)~and(cL,lt,P0)))")
 
     def test_groups_compare_by_value(self):
         from birddog.abstract_database import And, Or
@@ -1040,8 +1042,7 @@ class TestWhereEncoding(unittest.TestCase):
             ("label", "blank", "x"),                # blank takes None
             ("label", "in", "x"),                   # in needs a list
             ("label", "is", "x"),                   # is takes None/True/False
-            ("label", "startswith", "A_1"),         # LIKE wildcard
-            ("label", "startswith", "A%"),
+            ("label", "startswith", ""),            # no prefix to bound
             ("label", "eq", "a~orb"),               # NocoDB group syntax
             ("code", "in", ["a,b"]),                # comma inside an in item
             ("label", "eq", None),                  # use blank / is
