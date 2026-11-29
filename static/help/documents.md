@@ -2,7 +2,7 @@
 
 # Curating Documents
 
-*For document curators: check, review, escalate and doc admin privileges.*
+*For document curators: check, review, escalate and doc admin privileges. Site admins have doc admin access.*
 
 The Documents tab lists the archive documents (scanned files linked from wiki pages) that are ready for curation. You classify each one and move it through the workflow until it is saved, rejected or deferred.
 
@@ -17,7 +17,7 @@ Your privilege decides which documents appear in your list:
 | Check | check | hidden |
 | Review | check, review | hidden |
 | Escalate | check, review, escalate | shown |
-| Doc admin | all codes, including new, postpone, reject, defer and save | shown |
+| Doc admin, site admin | all codes, including new, postpone, reject, defer and save | shown |
 
 Only documents that are linked, have valid lookups and have been checked for duplicates appear. Duplicates never appear.
 
@@ -86,7 +86,7 @@ Moving a document out of your stage (for example, a reviewer escalating) removes
 
 ## For doc admins
 
-Doc admins see every process code and manage the save queue.
+Doc admins (and site admins) see every process code and manage the save queue.
 
 A **save** document has a **Save status**:
 

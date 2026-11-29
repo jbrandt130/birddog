@@ -4,14 +4,14 @@
 
 *For site admins.*
 
-Site admins also have everything in [Watchlists and Alerts](watchlists.md).
+Site admins can also do everything a doc admin can: [Curating Documents](documents.md), including the save queue, and [Watchlists and Alerts](watchlists.md).
 
 ## Granting access
 
 There is no screen in Birddog for granting access yet. Privileges are set by hand:
 
 - **Document privileges** (`doc_check`, `doc_review`, `doc_escalate`, `doc_admin`) are set in the **privileges** field of the user's row in the NocoDB **Birddog Users** table. Rows are keyed by email; a user's row is created, with no privileges, the first time they log in. Leave the field empty to remove curation access.
-- **`site_admin`** is stored in the user's account record, not in NocoDB, so admin pages keep working when the database is down.
+- **`site_admin`** is stored in the user's account record, not in NocoDB, so admin pages keep working when the database is down. A site admin does not need `doc_admin` in the table; it is implied.
 
 Each environment (STAGE, PROD) has its own table and account records, so grant access on each one separately.
 
@@ -21,7 +21,7 @@ Each environment (STAGE, PROD) has its own table and account records, so grant a
 | doc_review | Documents tab: check, review |
 | doc_escalate | Documents tab: check, review, escalate, anomalies |
 | doc_admin | Documents tab: everything, plus save scheduling; Alerts, Watchlists, Archives |
-| site_admin | Alerts, Watchlists, Archives editing, database upload, diagnostics |
+| site_admin | Everything doc_admin gives, plus archive editing, database upload, diagnostics |
 
 Changes take effect within about a minute.
 
