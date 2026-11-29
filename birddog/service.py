@@ -42,6 +42,7 @@ from birddog.wiki import (
     )
 from birddog.user import User, SITE_ADMIN
 from birddog import documents
+from birddog import help as help_docs
 from birddog import fetch
 from birddog.abstract_database import FailedIO, InvalidFieldName, InvalidFieldValue
 from birddog.utility import get_text, system_resource_report
@@ -188,6 +189,18 @@ def site_admin_required(f):
 
 # ---- FRONT END PAGES --------------------------------------------------------
 
+def _tab_access(user):
+    """(documents_tab, watch_tabs) for a logged-in user."""
+    # the Documents tab needs a doc privilege and a configured
+    # database; an unreachable database is reported in the tab
+    documents_tab = (getattr(runtime, "database", None) is not None
+                     and documents.can_curate(user.privileges))
+    # tab visibility by privilege (user, 2026-11-22): Alerts,
+    # Watchlists and Archives for site_admin and doc_admin only;
+    # Browse, Documents, Profile and Help for everyone
+    watch_tabs = user.has_privilege(SITE_ADMIN) or user.has_privilege("doc_admin")
+    return documents_tab, watch_tabs
+
 # Home Route (Shows the landing page)
 @app.route('/', methods=['GET'])
 def home():
@@ -215,14 +228,7 @@ def home():
                 user_session = {**user_session,
                                 'site_admin': user.site_admin,
                                 'privileges': sorted(user.privileges)}
-                # the Documents tab needs a doc privilege and a configured
-                # database; an unreachable database is reported in the tab
-                documents_tab = (getattr(runtime, "database", None) is not None
-                                 and documents.can_curate(user.privileges))
-                # tab visibility by privilege (user, 2026-11-22): Alerts,
-                # Watchlists and Archives for site_admin and doc_admin only;
-                # Browse, Documents, Profile and Help for everyone
-                watch_tabs = user.has_privilege(SITE_ADMIN) or user.has_privilege("doc_admin")
+                documents_tab, watch_tabs = _tab_access(user)
                 if watch_tabs:
                     # a first-time (or fully caught-up) user has nothing to see on
                     # Alerts yet -- land them on Watchlists instead so the empty
@@ -974,6 +980,20 @@ def database_cancel_task(user):
         return '', 200
     except KeyError:
         return jsonify({'error': f'Task not found: {task_name}'}), 404
+
+# ---- HELP ---------------------------------------------------------------------
+
+@app.route('/help', methods=['GET'])
+@app.route('/help/<name>', methods=['GET'])
+@login_required
+def help_page(user, name=help_docs.DEFAULT_PAGE):
+    documents_tab, watch_tabs = _tab_access(user)
+    user_audiences = help_docs.audiences(
+        site_admin=user.has_privilege(SITE_ADMIN), curator=documents_tab, watcher=watch_tabs)
+    try:
+        return jsonify(help_docs.help_response(name, user_audiences)), 200
+    except help_docs.HelpPageNotFound:
+        return jsonify({'error': f'Help page not found: {name}'}), 404
 
 @app.route('/database_status', methods=['GET'])
 @site_admin_required

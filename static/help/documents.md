@@ -1,0 +1,101 @@
+[Help home](README.md)
+
+# Curating Documents
+
+*For document curators: check, review, escalate and doc admin privileges.*
+
+The Documents tab lists the archive documents (scanned files linked from wiki pages) that are ready for curation. You classify each one and move it through the workflow until it is saved, rejected or deferred.
+
+![Documents tab](images/documents_tab.png) <!-- TODO new screenshot -->
+
+## What you see
+
+Your privilege decides which documents appear in your list:
+
+| Privilege | Process codes you see | Anomalies |
+|---|---|---|
+| Check | check | hidden |
+| Review | check, review | hidden |
+| Escalate | check, review, escalate | shown |
+| Doc admin | all codes, including new, postpone, reject, defer and save | shown |
+
+Only documents that are linked, have valid lookups and have been checked for duplicates appear. Duplicates never appear.
+
+## Finding documents
+
+- **Label prefix** -- show only documents under an archive, fond, opus or case, e.g. `DACHKO/R-279`. The **Documents** button on a Browse Wiki page fills this in for you.
+- **Process code** -- show one stage of the workflow.
+- **Anomalies only** -- show only flagged documents. *(escalate, doc admin)*
+- **Columns** -- choose which columns to show. Drag a column edge to resize it; click a heading to sort.
+- **Rows** and the arrows at the bottom page through the list.
+
+Your columns, sort, filters and page size are remembered for your account.
+
+## Editing a document
+
+Click a row to open it in the editor on the right. The top of the editor shows the page description, years, page count, size, inferred locations, existing comments, and links back to the wiki page in Browse Wiki.
+
+![Document editor](images/documents_editor.png) <!-- TODO -->
+
+Click the thumbnail to page through the scanned document. Use the arrow keys or Page Up / Page Down to turn pages and Esc to close.
+
+Under **Curated information**, set:
+
+- **Doc type**, **Structure**, **Scope**, **Language** -- click pills to turn values on or off; several can be on.
+- **File name** -- the name the file will have when saved.
+
+Click **Apply changes** to save, or **Revert changes** to undo your unsaved edits. The arrows at the right move to the previous or next document. If you try to leave a document with unsaved changes, Birddog asks before discarding them.
+
+### Editing several at once
+
+Tick the checkboxes of several rows to edit them together. Changes you make in the editor apply to every ticked document. Actions in the toolbar also apply to all ticked documents.
+
+## Moving a document through the workflow
+
+The toolbar above the editor shows only the actions that apply to the selected documents.
+
+![Workflow](images/documents_workflow.png) <!-- TODO: diagram -->
+
+| From | Actions |
+|---|---|
+| new (or blank) | Check, Reject, Defer, Postpone, Save |
+| check | Review, Reject, Defer, Postpone, Save |
+| review | Escalate, Reject, Defer, Postpone, Save |
+| escalate | Reject, Defer, Postpone, Save |
+| reject, defer, postpone | Back to check, Reject, Save |
+
+What the codes mean:
+
+- **check** -- basic check of the automatic data (type, scope, location, etc.)
+- **review** -- needs skilled language or content review
+- **escalate** -- needs specialized review
+- **postpone** -- check later; still in the workflow, but lower priority (only doc admins see these)
+- **reject** -- no Jewish content
+- **defer** -- set aside indefinitely
+- **save** -- to be saved to the server
+
+Every action opens a confirmation dialog with a suggested comment, such as your name, date and the code change. Edit it or clear it. Comments are always **added** to the document's existing comments; they never replace them. Any unsaved curated edits are saved along with the action.
+
+Choosing **Save** also asks how the document is to be indexed: **Indexed Externally** (default), **Indexed Internally** or **Not Indexed**.
+
+Moving a document out of your stage (for example, a reviewer escalating) removes it from your list.
+
+## Anomalies
+
+**Flag anomaly** marks a document as having a problem that needs attention, with a comment saying what is wrong. The process code does not change. Flagged documents are hidden from check and review curators and shown to escalate and doc admin curators. **Clear anomaly** removes the flag and its comment.
+
+## For doc admins
+
+Doc admins see every process code and manage the save queue.
+
+A **save** document has a **Save status**:
+
+| Save status | Meaning | Actions |
+|---|---|---|
+| pending | Marked for save, waiting to be scheduled | Schedule for save, Back to check, Reject, Defer, Postpone |
+| scheduled | The uploader will save it | Unschedule |
+| error | The upload failed | Schedule for save (retry), Reject |
+| collision | A file with this name already exists on the server | Schedule for save (you can rename it in the same step), Reject |
+| complete | Saved to the server | none |
+
+The indexing choice can be changed while the save is still pending. Use the **Save status** filter (shown when the process code filter is save) to work through each queue.

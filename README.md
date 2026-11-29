@@ -194,7 +194,7 @@ python3 -m birddog.service --port 2003 --debug
 
 In production, the app is served via `application.py` (a standard WSGI entry point for `gunicorn`).
 
-See `docs/help.md` for an end-user walkthrough of the UI and `docs/birddog_api_reference.md` for the full HTTP API reference.
+See `static/help/` (shown in the app's Help tab) for the end-user guide and `docs/birddog_api_reference.md` for the full HTTP API reference.
 
 ---
 
