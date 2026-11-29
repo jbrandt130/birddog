@@ -23,6 +23,9 @@ from birddog.abstract_database import (
     InvalidTableName,
     InvalidViewName,
     MissingKey,
+    And,
+    Or,
+    validate_where,
     )
 from birddog.fetch import fetch_url, make_session
 from birddog.utility import json_size
@@ -155,6 +158,7 @@ _field_validator = {
     "number": lambda value, spec: isinstance(value, (int, float)),
     "single_select": _validate_single_select,
     "multi_select": _validate_multi_select,
+    "json": lambda value, spec: isinstance(value, (dict, list)),
 }
 
 def _coerce_bool(value):
@@ -199,10 +203,23 @@ def _normalize_date(key, value):
     except ValueError:
         raise InvalidFieldValue(key, value)
 
+def _normalize_json(key, value):
+    # NocoDB returns JSON columns as objects, but SQLite-backed bases can hand
+    # back the stored text instead
+    if isinstance(value, str):
+        if not value.strip():
+            return None
+        try:
+            return json.loads(value)
+        except ValueError:
+            raise InvalidFieldValue(key, value)
+    return value
+
 _field_normalizer = {
     "multi_select": _normalize_multiselect,
     "bool": _normalize_bool,
     "date": _normalize_date,
+    "json": _normalize_json,
 }
 
 def _normalize_record(table_schema, record):
@@ -225,9 +242,13 @@ def _encode_multiselect(value):
     encoded_value = ",".join(value) if value else None
     return encoded_value
 
+def _encode_json(value):
+    return None if value is None else json.dumps(value)
+
 _field_encoder = {
     "date": _encode_date,
     "multi_select": _encode_multiselect,
+    "json": _encode_json,
 }
 
 def _encode_record(table_schema, record):
@@ -737,37 +758,100 @@ class NocoDBDatabase(Database):
             field_spec["values"] = values
         return schema
 
+    def _schema_field_type(self, table_name, field_name):
+        fields = ((self._schema or {}).get(table_name) or {}).get("fields") or {}
+        return (fields.get(field_name) or {}).get("type")
+
     def _encode_where_spec(self, table_name, where_spec):
-        field_name, operator, value = where_spec
+        """
+        Encode a filter (see abstract_database WHERE_OPS) as a NocoDB v2
+        where string. Values may contain commas and balanced parentheses;
+        ValueError is raised for values NocoDB cannot express: "~" anywhere,
+        commas inside "in" items, and "%" or "_" in a startswith prefix
+        (LIKE wildcards; NocoDB has no portable escape for them).
+        """
+        validate_where(where_spec)
+        return self._encode_where(table_name, where_spec)[0]
+
+    def _encode_where(self, table_name, where_spec):
+        """Return (encoded string, True if it joins several conditions)."""
+        if isinstance(where_spec, (And, Or)):
+            # NocoDB (2026.10) answers "Invalid filter format" when two
+            # parenthesized groups are adjacent, e.g. (a~or b)~and(c~or d),
+            # but accepts them with a plain condition in between. So put a
+            # neutral condition there: always true for ~and, never for ~or.
+            id_field = self._field_id(table_name, "Id")
+            spacer = f"({id_field},{'notblank' if where_spec.op == 'and' else 'blank'})"
+            parts = []
+            previous_group = False
+            for condition in where_spec.conditions:
+                text, compound = self._encode_where(table_name, condition)
+                if compound and previous_group:
+                    parts.append(spacer)
+                parts.append(f"({text})" if compound else text)
+                previous_group = compound
+            return f"~{where_spec.op}".join(parts), len(parts) > 1
+        return self._encode_where_condition(table_name, where_spec), False
+
+    def _encode_where_condition(self, table_name, condition):
+        field_name, op, value = condition
+        op = op.lower()
         field_id = self._field_id(table_name, field_name)
-        operator = operator.lower()
-        _VALID_OPS = ("eq", "neq", "is", "isnot", "lt", "le", "gt", "ge", "in")
-        if operator not in _VALID_OPS:
-            raise ValueError(f"unrecognized where operator: {operator}")
-        if operator in ("is", "isnot"):
-            if value is None:
-                value = "null"
-            elif value:
-                value = "true"
-            else:
-                value = "false"
-        elif operator == "in":
-            if not isinstance(value, (list,tuple)):
-                raise ValueError(f"operand for 'in' must be tuple or list")
-            value = ",".join(value)
-        return f"({field_id},{operator},{value})"
+        if op in ("blank", "notblank"):
+            return f"({field_id},{op})"
+        if (op in ("eq", "neq") and isinstance(value, bool)
+                and self._schema_field_type(table_name, field_name) == "bool"):
+            # NocoDB's eq false skips records where the checkbox was never set
+            checked = value if op == "eq" else not value
+            return f"({field_id},{'checked' if checked else 'notchecked'})"
+        if op in ("is", "isnot"):
+            value = "null" if value is None else ("true" if value else "false")
+        elif op == "in":
+            items = [self._encode_where_value(condition, v) for v in value]
+            for item in items:
+                if "," in item:
+                    raise ValueError(f"'in' items cannot contain commas: {condition!r}")
+            value = ",".join(items)
+        elif op == "startswith":
+            value = self._encode_where_value(condition, value)
+            if "%" in value or "_" in value:
+                raise ValueError(f"startswith prefix cannot contain '%' or '_': {condition!r}")
+            op = "like"
+            value = f"{value}%"
+        else:
+            value = self._encode_where_value(condition, value)
+        return f"({field_id},{op},{value})"
+
+    def _encode_where_value(self, condition, value):
+        if value is None:
+            raise ValueError(f"filter value is None (use blank or is): {condition!r}")
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        value = str(value)
+        if "~" in value:
+            raise ValueError(f"filter values cannot contain '~': {condition!r}")
+        return value
 
     def _encode_sort_spec(self, table_name, sort_spec):
-        if isinstance(sort_spec, str):
-            field_name = sort_spec
-            ascending = True
-        elif isinstance(sort_spec, (list, tuple)):
-            field_name = sort_spec[0]
-            ascending = bool(sort_spec[1])
+        if isinstance(sort_spec, str) or (
+                isinstance(sort_spec, (list, tuple)) and len(sort_spec) == 2
+                and isinstance(sort_spec[1], bool)):
+            keys = [sort_spec]
+        elif isinstance(sort_spec, (list, tuple)) and sort_spec:
+            keys = list(sort_spec)
         else:
             raise ValueError(f"unrecognized sort spec: {sort_spec}")
-        field_id = self._field_id(table_name, field_name)
-        return field_id if ascending else f"-{field_id}"
+        encoded = []
+        for key in keys:
+            if isinstance(key, str):
+                field_name, ascending = key, True
+            elif isinstance(key, (list, tuple)) and len(key) == 2:
+                field_name, ascending = key[0], bool(key[1])
+            else:
+                raise ValueError(f"unrecognized sort key: {key!r}")
+            field_id = self._field_id(table_name, field_name)
+            encoded.append(field_id if ascending else f"-{field_id}")
+        return ",".join(encoded)
 
     def _encode_field_spec(self, table_name, fields):
         if isinstance(fields, str):
@@ -843,10 +927,14 @@ class NocoDBDatabase(Database):
         table_schema = self._schema[table_name]
         return [_encode_record(table_schema, record) for record in records]
 
-    def count(self, table_name):
+    def count(self, table_name, where=None, view_name=None):
         """Read the row count from pageInfo.totalRows of a one-record page."""
-        data = self._fetch(self._records_url(self._table_id(table_name)),
-                           params={"limit": 1, "fields": "Id"})
+        params = {"limit": 1, "fields": "Id"}
+        if where:
+            params["where"] = self._encode_where_spec(table_name, where)
+        if view_name:
+            params["viewId"] = self._view_id(table_name, view_name)
+        data = self._fetch(self._records_url(self._table_id(table_name)), params=params)
         return (data.get("pageInfo") or {})["totalRows"]
 
     def get_all_ids(self, table_name):

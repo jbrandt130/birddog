@@ -38,8 +38,11 @@ from birddog.wiki import (
     title_lineage,
     title_lineage_labels,
     page_label,
+    documents_label_prefix,
     )
-from birddog.user import User
+from birddog.user import User, SITE_ADMIN
+from birddog import documents
+from birddog.abstract_database import FailedIO, InvalidFieldName, InvalidFieldValue
 from birddog.utility import get_text, system_resource_report
 from birddog.log import (
     get_logger,
@@ -170,12 +173,14 @@ def login_required(f):
         return f(user, *args, **kwargs)
     return wrapper
 
-def admin_required(f):
-    # login_required plus role check; use instead of (not with) login_required
+def site_admin_required(f):
+    # login_required plus the site_admin privilege; use instead of (not with)
+    # login_required. site_admin lives in the account record, so this never
+    # needs the database.
     @wraps(f)
     @login_required
     def wrapper(user, *args, **kwargs):
-        if user.role != 'admin':
+        if not user.has_privilege(SITE_ADMIN):
             return jsonify({'error': 'Forbidden'}), 403
         return f(user, *args, **kwargs)
     return wrapper
@@ -189,6 +194,8 @@ def home():
     start_title = None
     hide_insignificant = False
     landing_tab = 'alerts'
+    documents_tab = False
+    watch_tabs = False      # Alerts, Watchlists, Archives
     if runtime.state == "running":
         user_session = session.get('user')
         start_title = None
@@ -199,19 +206,37 @@ def home():
             if user:
                 start_title = user.get_preference("last_page")
                 hide_insignificant = bool(user.get_preference("hide_insignificant", False))
-                # a first-time (or fully caught-up) user has nothing to see on
-                # Alerts yet -- land them on Watchlists instead so the empty
-                # state isn't the first thing they hit
-                landing_tab = 'alerts' if user.get_watchlist() else 'watchlists'
-                # read live rather than trusting a role that may have been
+                # a session cookie can outlive app restarts, so a returning
+                # user may never pass through login() again
+                user.start_session()
+                # read live rather than trusting privileges that may have been
                 # cached in the session cookie since login
-                user_session = {**user_session, 'role': user.role}
+                user_session = {**user_session,
+                                'site_admin': user.site_admin,
+                                'privileges': sorted(user.privileges)}
+                # the Documents tab needs a doc privilege and a configured
+                # database; an unreachable database is reported in the tab
+                documents_tab = (getattr(runtime, "database", None) is not None
+                                 and documents.can_curate(user.privileges))
+                # tab visibility by privilege (user, 2026-11-22): Alerts,
+                # Watchlists and Archives for site_admin and doc_admin only;
+                # Browse, Documents, Profile and Help for everyone
+                watch_tabs = user.has_privilege(SITE_ADMIN) or user.has_privilege("doc_admin")
+                if watch_tabs:
+                    # a first-time (or fully caught-up) user has nothing to see on
+                    # Alerts yet -- land them on Watchlists instead so the empty
+                    # state isn't the first thing they hit
+                    landing_tab = 'alerts' if user.get_watchlist() else 'watchlists'
+                else:
+                    landing_tab = 'documents' if documents_tab else 'browse'
     return render_template(
         'index.html',
         user=user_session,
         start_title=start_title,
         hide_insignificant=hide_insignificant,
         landing_tab=landing_tab,
+        documents_tab=documents_tab,
+        watch_tabs=watch_tabs,
         runtime_state=runtime.state,
         database_available=runtime.database_update_enabled,
         debug=app.debug,
@@ -237,6 +262,7 @@ def signup():
         return jsonify({'success': False, 'message': 'Email already exists'}), 400
 
     _logger.info(f"Creating new user: {name} {_hide(email)}")
+    user.start_session()
     # Log them in immediately
     session['user'] = {'name': user.name, 'email': user.email}
 
@@ -255,6 +281,7 @@ def login():
 
     user = users.login(email, password)
     if user:
+        user.start_session()
         session['user'] = {'name': user.name, 'email': user.email}
         _logger.info(f"Login successful: {_hide(email)}")
         return jsonify({'success': True}), 200
@@ -393,11 +420,8 @@ def archive_list(user):
 
 # Update label/description for existing archives
 @app.route("/archives", methods=['POST'])
-@login_required
+@site_admin_required
 def update_archives(user):
-    if user.role != 'admin':
-        return jsonify({'error': 'Forbidden'}), 403
-
     data = request.json
     items = data if isinstance(data, list) else [data]
 
@@ -438,6 +462,9 @@ def page_data(user):
         page_dict['title'] = page.title
         page_dict['lineage'] = title_lineage(page.title)
         page_dict['lineage_labels'] = title_lineage_labels(page.title)
+        # the stored label (Pages/Documents form), e.g. for the Documents link
+        page_dict['label'] = page_label(page.title)
+        page_dict['documents_prefix'] = documents_label_prefix(page.title)
         page_dict['kind'] = page.kind
         page_dict['name'] = page.name
         page_dict['needs_translation'] = page.needs_translation
@@ -800,6 +827,104 @@ def translate(user):
         'available': runtime.translation_available,
         'translations': _active_translations()}), 200
 
+# ---- DOCUMENTS CURATION ---------------------------------------------
+# Rules live in birddog/documents.py; these routes parse requests and map
+# its errors to HTTP statuses.
+
+def _documents_call(user, operation):
+    """Run operation(db, privileges) and turn the outcome into a response."""
+    db = getattr(runtime, "database", None)
+    if db is None:
+        return jsonify({'error': 'Database unavailable'}), 503
+    try:
+        return jsonify(operation(db, user.privileges)), 200
+    except documents.DocumentNotFound as err:
+        return jsonify({'error': str(err)}), 404
+    except documents.DocumentAccessError as err:
+        return jsonify({'error': str(err)}), 403
+    except (ValueError, InvalidFieldName, InvalidFieldValue) as err:
+        # DocumentError, and filter values the database cannot express
+        return jsonify({'error': str(err)}), 400
+    except FailedIO:
+        _logger.exception("documents: database unreachable")
+        return jsonify({'error': 'Database unavailable'}), 503
+
+@app.route('/documents', methods=['GET'])
+@login_required
+def list_documents(user):
+    args = request.args
+    process_code = args.get('process_code') or None   # absent: every visible code
+    if process_code == '(blank)':
+        process_code = documents.BLANK
+    save_status = args.get('save_status') or None      # absent: any save status
+    if save_status == '(blank)':
+        save_status = documents.BLANK
+    try:
+        limit = int(args.get('limit', documents.MAX_PAGE))
+    except ValueError:
+        return jsonify({'error': 'limit must be an integer'}), 400
+    total = args.get('total')
+    return _documents_call(user, lambda db, privileges: {
+        **documents.list_documents(
+            db, privileges,
+            process_code=process_code,
+            label_prefix=args.get('prefix'),
+            anomalies_only=_flag_arg('anomalies'),
+            sort=args.get('sort', 'label'),
+            ascending=args.get('dir', 'asc') != 'desc',
+            cursor=args.get('cursor') or None,
+            limit=limit,
+            with_total=None if total is None else _flag_arg('total'),
+            save_status=save_status),
+        'process_codes': documents.visible_codes(privileges),
+        'sees_anomalies': documents.sees_anomalies(privileges),
+    })
+
+# Documents tab settings (columns, widths, sort, last filter): one JSON object
+# per user in Birddog Users.doc_preferences
+@app.route('/documents/preferences', methods=['GET'])
+@login_required
+def get_documents_preferences(user):
+    return jsonify(user.get_doc_preferences()), 200
+
+@app.route('/documents/preferences', methods=['POST'])
+@login_required
+def set_documents_preferences(user):
+    prefs = request.get_json(silent=True)
+    if not isinstance(prefs, dict):
+        return jsonify({'error': 'Expected a JSON object'}), 400
+    if not documents.can_curate(user.privileges):
+        return jsonify({'error': 'no document privileges'}), 403
+    if not user.set_doc_preferences(prefs):
+        return jsonify({'error': 'Database unavailable'}), 503
+    return jsonify({'success': True}), 200
+
+@app.route('/documents/<int:record_id>', methods=['GET'])
+@login_required
+def get_document(user, record_id):
+    return _documents_call(user, lambda db, privileges:
+                           documents.get_document(db, privileges, record_id))
+
+@app.route('/documents', methods=['POST'])
+@login_required
+def update_documents(user):
+    # body: {ids, action?, curated?, comment?, anomaly_comment?, index_process_type?}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Expected a JSON object'}), 400
+    def operation(db, privileges):
+        changed = documents.update_documents(
+            db, privileges, data.get('ids'),
+            action=data.get('action'),
+            curated=data.get('curated'),
+            comment=data.get('comment'),
+            anomaly_comment=data.get('anomaly_comment'),
+            index_process_type=data.get('index_process_type') or documents.DEFAULT_INDEX_PROCESS_TYPE)
+        _logger.info(f"documents: {_hide(user.email)} {data.get('action') or 'edit'} "
+                     f"{len(changed)} document(s)")
+        return {'documents': changed}
+    return _documents_call(user, operation)
+
 # ---- DATABASE SYNC  -------------------------------------------------
 
 def _flag_arg(name):
@@ -817,7 +942,7 @@ def _active_updates():
     return runtime.active_database_updates
 
 @app.route('/database_update', methods=['GET'])
-@admin_required
+@site_admin_required
 def database_update(user):
     page_title = request.args.get('title')
     deep = _flag_arg('deep')
@@ -838,7 +963,7 @@ def database_update(user):
         'tasks': _active_updates()}), 200
 
 @app.route('/database_cancel_task', methods=['POST'])
-@login_required
+@site_admin_required
 def database_cancel_task(user):
     task_name = request.args.get('task')
     if not task_name:
@@ -850,27 +975,27 @@ def database_cancel_task(user):
         return jsonify({'error': f'Task not found: {task_name}'}), 404
 
 @app.route('/database_status', methods=['GET'])
-@admin_required
+@site_admin_required
 def database_status(user):
     return render_template('database_status.html')
 
 # ---- LOG ACCESS ---------------------------------------------------------------
 
 @app.route('/log', methods=['GET'])
-@admin_required
+@site_admin_required
 def get_log(user):
     limit = request.args.get('limit', type=int)
     return jsonify(get_log_buffer().get_logs(limit)), 200
 
 @app.route("/logs", methods=['GET'])
-@admin_required
+@site_admin_required
 def logs_view(user):
     return render_template("logs.html")
 
 # ---- SERVICE LOG ACCESS ---------------------------------------------------------------
 
 @app.route("/service_usage", methods=['GET'])
-@admin_required
+@site_admin_required
 def service_usage_dashboard(user):
     range_opt = request.args.get("range", "1h")
     by_resource_opt = request.args.get("by_resource", None)
@@ -933,7 +1058,7 @@ def log_request(response):
     return response
 
 @app.route("/metrics", methods=['GET'])
-@login_required
+@site_admin_required
 def metrics_dashboard(user):
     range_opt = request.args.get("range", "24h")
     now = datetime.now(UTC)
