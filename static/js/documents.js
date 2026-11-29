@@ -87,6 +87,8 @@ const state = {
   page: 0,
   nextCursor: null,
   loading: false,
+  loadError: "",          // why the last load failed (shown in place of the list)
+  slow: false,            // the current load is taking a while
   known: new Map(),       // id -> latest row seen (pending edits can span pages)
   selected: new Set(),
   focus: null,
@@ -184,10 +186,15 @@ function filterParams() {
 const normPrefix = () => (prefs.prefix || "").trim().replace(/^\/+|\/+$/g, "");
 
 let loadSeq = 0;
+let slowTimer = null;
 // load page `page` (cursors[page] must be known); withTotal re-counts
 async function loadPage(page, {withTotal = false, focus = "keep"} = {}) {
   const seq = ++loadSeq;
   state.loading = true;
+  state.loadError = "";
+  state.slow = false;
+  clearTimeout(slowTimer);
+  slowTimer = setTimeout(() => { if (seq === loadSeq && state.loading) { state.slow = true; renderGrid(); } }, 8000);
   renderGrid();
   const q = filterParams();
   const cursor = state.cursors[page];
@@ -225,10 +232,12 @@ async function loadPage(page, {withTotal = false, focus = "keep"} = {}) {
       state.loading = false;
       return reload();
     }
-    showError(e.status === 503 ? "The database is unavailable right now. Try again later." : `Couldn't load documents: ${e.message}`);
+    state.loadError = e.status === 503 ? "The database is unavailable right now."
+      : e.status === 504 ? "The server took too long to answer. It may be busy with a database update."
+      : `Couldn't load documents: ${e.message}`;
     state.rows = [];
   } finally {
-    if (seq === loadSeq) { state.loading = false; render(); }
+    if (seq === loadSeq) { clearTimeout(slowTimer); state.loading = false; state.slow = false; render(); }
   }
 }
 // new filter or sort: back to the first page, recount
@@ -351,14 +360,24 @@ function renderGrid() {
   }).join("") : "";
   // no rows: a centered message across the card, and no paging row (unless
   // a later page came up empty, where Previous is still needed)
-  // while loading, the spinner takes the table's place
-  const empty = !rows.length, loading = state.loading;
-  $("dt-empty").innerHTML = loading ? `<span class="spinner-border spinner-border-sm me-1"></span> Loading...` : empty ? emptyText() : "";
-  $("dt-empty").classList.toggle("d-none", !loading && !empty);
-  $("dt-scroll").classList.toggle("d-none", loading);
-  $("dt-editor").classList.toggle("d-none", loading);
-  $("dt-toolbar").classList.toggle("d-none", loading);
-  $("dt-footer").classList.toggle("d-none", loading || (empty && state.page === 0));
+  // while loading, or after a failed load, one message takes the place of
+  // the table, the paging row and the editor
+  const empty = !rows.length, loading = state.loading, failed = !loading && !!state.loadError;
+  const hide = loading || failed;
+  $("dt-empty").innerHTML = loading
+    ? `<span class="spinner-border spinner-border-sm me-1"></span> Loading documents...`
+      + (state.slow ? `<div class="small mt-2">The server is busy; this can take a minute.</div>` : "")
+    : failed
+    ? `<div class="text-danger mb-2"><i class="bi bi-exclamation-triangle me-1"></i>${esc(state.loadError)}</div>`
+      + `<button type="button" class="btn btn-sm btn-outline-secondary" id="dt-retry"><i class="bi bi-arrow-clockwise me-1"></i> Try again</button>`
+    : empty ? emptyText() : "";
+  $("dt-empty").classList.toggle("d-none", !hide && !empty);
+  $("dt-scroll").classList.toggle("d-none", hide);
+  $("dt-editor").classList.toggle("d-none", hide);
+  $("dt-toolbar").classList.toggle("d-none", hide);
+  $("dt-footer").classList.toggle("d-none", hide || (empty && state.page === 0));
+  const retry = $("dt-retry");
+  if (retry) retry.onclick = () => (state.cursors[state.page] === undefined ? reload() : loadPage(state.page, {withTotal: true}));
 
   document.querySelectorAll("#dt-body tr[data-id]").forEach(tr => {
     const id = +tr.dataset.id;
@@ -385,8 +404,9 @@ function emptyText() {
 function renderSummary() {
   const total = state.total;
   const where = normPrefix() ? ` under <code>${esc(normPrefix())}</code>` : "";
-  $("dt-summary").innerHTML = state.loading ? `<span class="spinner-border spinner-border-sm me-1"></span> Loading...`
-    : total === null ? "" : `<strong>${total}</strong> document${total === 1 ? "" : "s"}${where}`;
+  // the list shows the loading spinner; the summary just steps aside
+  $("dt-summary").innerHTML = state.loading || state.loadError || total === null ? ""
+    : `<strong>${total}</strong> document${total === 1 ? "" : "s"}${where}`;
   const start = state.rows.length ? state.page * prefs.pageSize + 1 : 0;
   $("dt-page-summary").textContent = state.rows.length
     ? `Showing ${start}-${start + state.rows.length - 1}${total !== null ? ` of ${total}` : ""}` : "";
