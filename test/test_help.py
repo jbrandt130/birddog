@@ -128,5 +128,24 @@ class TestShippedHelpPages(unittest.TestCase):
                     self.assertIn(f'id="help-{anchor}"', target_html, f"{name} -> {target}#{anchor}")
 
 
+class TestHelpPagesDeploy(unittest.TestCase):
+    """.ebignore must not drop help files: an unanchored name in it (no "/")
+    matches at any depth, which once left static/help/README.md out of the
+    deploy and made the Help tab 404."""
+
+    def test_ebignore_keeps_help_files(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, ".ebignore"), encoding="utf-8") as f:
+            unanchored = {line.strip() for line in f
+                          if line.strip() and not line.startswith("#") and "/" not in line.strip()}
+        for dirpath, dirnames, filenames in os.walk(help_docs.HELP_DIR):
+            for name in dirnames + filenames:
+                if name.startswith("."):
+                    continue    # .DS_Store and the like are meant to be left out
+                self.assertNotIn(name, unanchored, f".ebignore excludes {os.path.join(dirpath, name)}")
+        for part in ("static", "help"):
+            self.assertNotIn(part, unanchored)
+
+
 if __name__ == "__main__":
     unittest.main()
