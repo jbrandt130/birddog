@@ -300,6 +300,39 @@ class TestDatabase(unittest.TestCase):
         with self.assertRaises(InvalidFieldName):
             self.db.set_links("Pages", "no_such_field", {pids[2]: [dids[0]]})
 
+    def test_importer_linking_keeps_existing_links(self):
+        """link_pages_to_docs against the real backend, with a mix of pages:
+        A already has a doc link and gets two more (one of them a doc that
+        another page also owns); B and C are new. Nothing that existed may be
+        dropped, on either side of the relation."""
+        from birddog.database_importer import link_pages_to_docs
+        pages = [{"title": self._mk_page_title(f"mx_{n}"), "url": self._mk_page_url(f"mx_{n}")}
+                 for n in "ABCD"]
+        a, b, c, d = self.db.write("Pages", pages)
+        self.created_page_ids.extend([a, b, c, d])
+        docs = [{"url": self._mk_doc_link(200 + i)} for i in range(6)]
+        d0, d1, d2, d3, d4, d5 = self.db.write("Documents", docs)
+        self.created_doc_ids.extend([d0, d1, d2, d3, d4, d5])
+
+        self.db.create_links("Pages", "doc_links", a, [d0])      # A's existing link
+        self.db.create_links("Pages", "doc_links", d, [d3])      # D owns d3, not in this import
+
+        link_pages_to_docs(self.db, {a: [d1, d3], b: [d2, d3], c: [d4, d5, d4]})
+
+        links = lambda p: sorted(self.db.get_links("Pages", "doc_links", p))
+        self.assertEqual(links(a), sorted([d0, d1, d3]))   # added to, d0 kept
+        self.assertEqual(links(b), sorted([d2, d3]))
+        self.assertEqual(links(c), sorted([d4, d5]))
+        self.assertEqual(links(d), [d3])                    # untouched
+        self.assertEqual(sorted(self.db.get_links("Documents", "owning_pages", d3)), sorted([a, b, d]))
+        self.assertEqual(self.db.get_links("Documents", "owning_pages", d0), [a])
+
+        # running it again changes nothing (every page now has links: one-at-a-time path)
+        link_pages_to_docs(self.db, {a: [d1, d3], b: [d2, d3], c: [d4, d5]})
+        self.assertEqual(links(a), sorted([d0, d1, d3]))
+        self.assertEqual(links(b), sorted([d2, d3]))
+        self.assertEqual(links(c), sorted([d4, d5]))
+
     def test_parallel_read_correctness(self):
         """
         Verifies parallelized read preserves input order, maps missing IDs to {},
