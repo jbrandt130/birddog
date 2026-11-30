@@ -1,3 +1,4 @@
+import datetime
 import unittest
 from unittest import mock
 
@@ -9,6 +10,8 @@ from birddog.database_importer import (
     canonical_wiki_url,
     check_redlink,
     commons_file_url_from_upload,
+    date_cell_as_typed,
+    get_filename_cell_value,
     merge_descriptions,
     doc_link_availability,
     get_doc_links,
@@ -416,6 +419,54 @@ class TestCaseRowWithoutFile(unittest.TestCase):
         page = self._row()
         self.assertEqual(page["doc_links"], [])
         self.assertNotIn("self-link record", page["import_message"])
+
+
+class TestFilenameStoredAsDate(unittest.TestCase):
+    """A filename like 1-2-16 that the spreadsheet turned into a date (DACHKO 1-2, H22)."""
+
+    @staticmethod
+    def _cell(value, number_format):
+        from openpyxl import Workbook
+        cell = Workbook().active["H22"]
+        cell.value = value
+        cell.number_format = number_format
+        return cell
+
+    def test_m_d_yy(self):
+        self.assertEqual(date_cell_as_typed(self._cell(datetime.datetime(2016, 1, 2), "m-d-yy")), "1-2-16")
+        self.assertEqual(date_cell_as_typed(self._cell(datetime.datetime(1956, 4, 1), "m-d-yy")), "4-1-56")
+
+    def test_no_zero_padding(self):
+        self.assertEqual(date_cell_as_typed(self._cell(datetime.datetime(2004, 11, 1), "mm-dd-yy")), "11-1-4")
+
+    def test_other_orders_and_separators(self):
+        self.assertEqual(date_cell_as_typed(self._cell(datetime.datetime(2016, 1, 2), "d.m.yyyy")), "2.1.2016")
+        self.assertEqual(date_cell_as_typed(self._cell(datetime.datetime(2016, 1, 2), "[$-409]m/d/yy;@")),
+                         "1/2/16")
+
+    def test_unrecognized_format_falls_back_to_m_d_yy(self):
+        self.assertEqual(date_cell_as_typed(self._cell(datetime.datetime(2024, 8, 2), "General")), "8-2-24")
+
+    def test_case_row_keeps_typed_filename_and_notes_it(self):
+        from openpyxl import Workbook
+        ws = Workbook().active
+        ws.title = "DACHKO 1-2"
+        ws["A22"] = 16.0
+        ws["B22"] = f"{_WS}/wiki/File:ДАЧкО_1-2-16.pdf"
+        ws["H22"] = datetime.datetime(2016, 1, 2)
+        ws["H22"].number_format = "m-d-yy"
+        table = []
+        add_case_page(False, False, ws["A22"], "A22", "A", None, ord("G"), "", "wiki", "1",
+                      "DACHKO/1/2/16", "case", "2", "ДАЧкО/1/2", f"{_WS}/wiki/Архів:ДАЧкО/1/2",
+                      table, 22, f"{_WS}/wiki/Архів:ДАЧкО/1/2/16", None,
+                      "ДАЧкО/1/2/16", True, ws, None)
+        page = table[0]
+        self.assertEqual(page["filename"], "1-2-16")
+        self.assertIn("filename in cell 'H22', sheet 'DACHKO 1-2' is stored as a date; read as '1-2-16'",
+                      page["import_message"])
+
+    def test_text_filename_is_unchanged(self):
+        self.assertEqual(get_filename_cell_value(self._cell("0285-1-2", "General")), "0285-1-2")
 
 
 if __name__ == "__main__":

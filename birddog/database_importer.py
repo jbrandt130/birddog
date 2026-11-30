@@ -622,6 +622,42 @@ def get_cell_int_value(cell):
     return int(value)
 
 
+_DATE_FORMAT_PART_RE = re.compile(r"y+|m+|d+", re.IGNORECASE)
+
+
+def date_cell_as_typed(cell) -> str:
+    """Rebuild the text a spreadsheet turned into a date when it was typed.
+
+    A filename such as 1-2-16 typed into a cell is stored by Excel / Google
+    Sheets as the date 2016-01-02 with a date number format (m-d-yy), so it
+    still looks like 1-2-16 in the sheet. Rebuild it from the cell's number
+    format, without zero padding (11-1-4, not 11-1-04).
+    """
+    value = cell.value
+    number_format = re.sub(r"\[[^]]*]|;@", "", cell.number_format or "")
+    parts = _DATE_FORMAT_PART_RE.findall(number_format)
+    if sorted(p[0].lower() for p in parts) != ["d", "m", "y"]:
+        number_format, parts = "m-d-yy", ["m", "d", "yy"]
+    text, rest = "", number_format
+    for part in parts:
+        before, _, rest = rest.partition(part)
+        kind = part[0].lower()
+        if kind == "y":
+            number = value.year % 100 if len(part) <= 2 else value.year
+        elif kind == "m":
+            number = value.month
+        else:
+            number = value.day
+        text += before.replace("\\", "").replace('"', "") + str(number)
+    return text
+
+
+def get_filename_cell_value(cell) -> str:
+    if isinstance(cell.value, (datetime.date, datetime.datetime)):
+        return date_cell_as_typed(cell)
+    return get_cell_value(cell)
+
+
 def combine_cell_value(cell1, cell2):
     result = ",".join(filter(None, (get_cell_value(cell1), get_cell_value(cell2))))
 
@@ -1848,7 +1884,17 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
         content_code_col_offs = content_code_col_offs + 1
         process_code_col_offs = process_code_col_offs + 1
 
-    filename = combine_cell_value(ws[file_name_cell_addr1], ws[file_name_cell_addr2])
+    filename_parts = []
+    for filename_cell_addr in (file_name_cell_addr1, file_name_cell_addr2):
+        filename_cell = ws[filename_cell_addr]
+        part = get_filename_cell_value(filename_cell)
+        if part and isinstance(filename_cell.value, (datetime.date, datetime.datetime)):
+            curr_import_message = add_to_message(
+                curr_import_message, f"filename in cell '{filename_cell_addr}', sheet '{ws.title}' "
+                                     f"is stored as a date; read as '{part}'")
+        if part:
+            filename_parts.append(part)
+    filename = ",".join(filename_parts) or None
     curated_filename = filename
     root_label = get_root_label(label)
     if not filename:
