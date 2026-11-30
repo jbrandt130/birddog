@@ -132,6 +132,7 @@ from birddog.wiki import (
     get_root_label,
     get_title,
     page_label,
+    page_url_from_title,
     parent_title,
     sequential_page_label,
 )
@@ -1120,6 +1121,12 @@ def get_url_and_parent_title(ws, wiki_spreadsheet, archive_unit_name, archive_cy
     if wiki_spreadsheet:
         title, _ = get_page_title_from_link(parent_title_cell, wiki_spreadsheet,
                                                       archive_cyrillic_unit_name, archive_unit_name)
+        if (url and "wiki" in url and parent_title_cell.hyperlink
+                and url != unquote(parent_title_cell.hyperlink.target.strip())):
+            # consistent_link replaced an apparently wrong link with the cell's
+            # contents: take the title from the url it chose, or every case on
+            # the sheet gets the title (and label) of the page the bad link names
+            title = url_to_title(url)
     else:
         title = archive_cyrillic_unit_name
     latin_title = archive_unit_name
@@ -1816,6 +1823,9 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
                     title = modified_title
                 _logger.warning(f"{curr_import_message}")
 
+            if wiki_spreadsheet and level == "case" and not in_first_cell and not additional_column:
+                raw_url, curr_import_message = page_url_for_file_only_row(title, raw_url, curr_import_message)
+
             if level == "volume":
                 if possible_hyphen_in_case_num:
                     availability = normalize_availability_value(get_cell_value(ws[f"D{r}"]))
@@ -1850,6 +1860,21 @@ def normalize_doc_type(doc_type: str | None) -> str | None:
         # "M" is obsolete
         doc_type = "V"
     return doc_type
+
+def page_url_for_file_only_row(title: str, file_url: str, import_message: str) -> tuple[str, str]:
+    """Return (page url, import message) for a case row whose only link is the
+    file in the description cell ("Document without a page").
+
+    The page gets the case page's own url (the page may not exist yet), not the
+    file's: Pages are keyed by url, so a page stored under the file url is not
+    found once the wiki has the case page, and the updater creates a second page
+    with the same label. The file link stays the page's document (add_case_page
+    reads it from the description cell)."""
+    case_url = page_url_from_title(title)
+    if case_url == file_url:
+        return file_url, import_message
+    return case_url, add_to_message(import_message, f"page url set to {case_url}, file link {file_url}")
+
 
 def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
                   case_num_cell, case_num_cell_addr: str, case_num_col: str,

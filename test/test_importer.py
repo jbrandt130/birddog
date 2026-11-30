@@ -16,7 +16,9 @@ from birddog.database_importer import (
     doc_link_availability,
     get_doc_links,
     get_language,
+    get_url_and_parent_title,
     is_totals_row,
+    page_url_for_file_only_row,
     is_url_redlinked,
     link_pages_to_docs,
     title_from_transliterated_link,
@@ -467,6 +469,66 @@ class TestFilenameStoredAsDate(unittest.TestCase):
 
     def test_text_filename_is_unchanged(self):
         self.assertEqual(get_filename_cell_value(self._cell("0285-1-2", "General")), "0285-1-2")
+
+
+class TestFileOnlyCaseRow(unittest.TestCase):
+    """A case row with no case page link, only the file link in column B
+    (DAKO R-5634-1, case 1010): the page is keyed by the case page url."""
+
+    _FILE = f"{_WS}/wiki/Файл:ДАКО_P-5634-1-1010._1923._Акти.pdf"
+    _PAGE = f"{_WS}/wiki/Архів:ДАКО/Р-5634/1/1010"
+
+    def test_page_url_is_the_case_page(self):
+        url, message = page_url_for_file_only_row("ДАКО/Р-5634/1/1010", self._FILE, "Document without a page")
+        self.assertEqual(url, self._PAGE)
+        self.assertEqual(message, f"Document without a page; page url set to {self._PAGE}, file link {self._FILE}")
+
+    def test_case_page_link_is_unchanged(self):
+        self.assertEqual(page_url_for_file_only_row("ДАКО/Р-5634/1/1010", self._PAGE, ""), (self._PAGE, ""))
+
+    def test_file_stays_the_document(self):
+        from openpyxl import Workbook
+        ws = Workbook().active
+        ws.title = "DAKO R-5634-1"
+        ws["A7"] = 1010.0
+        ws["B7"] = "Acts, death"
+        ws["B7"].hyperlink = self._FILE
+        ws["F7"] = "C3"
+        url, message = page_url_for_file_only_row("ДАКО/Р-5634/1/1010", self._FILE, "Document without a page")
+        table = []
+        add_case_page(False, False, ws["A7"], "B7", "A", None, ord("G"), message, "wiki", "R-5634",
+                      "DAKO/R-5634/1/1010", "case", "1", "ДАКО/Р-5634/1", f"{_WS}/wiki/Архів:ДАКО/Р-5634/1",
+                      table, 7, url, None, "ДАКО/Р-5634/1/1010", True, ws, None)
+        page = table[0]
+        self.assertEqual(page["url"], self._PAGE)
+        self.assertEqual(page["doc_links"], [self._FILE])
+        self.assertEqual(page["OLD_process_code"], "C3")
+
+
+class TestOpusSourceLinkCorrected(unittest.TestCase):
+    """Sheet DAKO R-3050-2: the source link in D3 points to opus 1, its text to
+    opus 2. The importer uses the text, and the title must follow it."""
+
+    def _sheet(self, link):
+        from openpyxl import Workbook
+        ws = Workbook().active
+        ws.title = "DAKO R-3050-2"
+        ws["C3"] = "source:"
+        ws["D3"] = f"{_WS}/wiki/Архів:ДАКО/Р-3050/2"
+        ws["D3"].hyperlink = link
+        return ws
+
+    def test_title_follows_the_corrected_url(self):
+        ws = self._sheet(f"{_WS}/wiki/Архів:ДАКО/Р-3050/1")
+        title, _, url, message, _ = get_url_and_parent_title(ws, True, "DAKO-R/R-3050/2", "ДАКО/Р/R-3050/2")
+        self.assertEqual(url, f"{_WS}/wiki/Архів:ДАКО/Р-3050/2")
+        self.assertEqual(title, "ДАКО/Р-3050/2")
+        self.assertIn("instead of the apparently wrong link", message)
+
+    def test_matching_link_is_unchanged(self):
+        ws = self._sheet(f"{_WS}/wiki/Архів:ДАКО/Р-3050/2")
+        title, _, url, message, _ = get_url_and_parent_title(ws, True, "DAKO-R/R-3050/2", "ДАКО/Р/R-3050/2")
+        self.assertEqual((title, url), ("ДАКО/Р-3050/2", f"{_WS}/wiki/Архів:ДАКО/Р-3050/2"))
 
 
 if __name__ == "__main__":
