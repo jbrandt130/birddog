@@ -132,6 +132,7 @@ from birddog.wiki import (
     get_root_label,
     get_title,
     page_label,
+    page_url_from_title,
     parent_title,
     sequential_page_label,
 )
@@ -622,6 +623,42 @@ def get_cell_int_value(cell):
     return int(value)
 
 
+_DATE_FORMAT_PART_RE = re.compile(r"y+|m+|d+", re.IGNORECASE)
+
+
+def date_cell_as_typed(cell) -> str:
+    """Rebuild the text a spreadsheet turned into a date when it was typed.
+
+    A filename such as 1-2-16 typed into a cell is stored by Excel / Google
+    Sheets as the date 2016-01-02 with a date number format (m-d-yy), so it
+    still looks like 1-2-16 in the sheet. Rebuild it from the cell's number
+    format, without zero padding (11-1-4, not 11-1-04).
+    """
+    value = cell.value
+    number_format = re.sub(r"\[[^]]*]|;@", "", cell.number_format or "")
+    parts = _DATE_FORMAT_PART_RE.findall(number_format)
+    if sorted(p[0].lower() for p in parts) != ["d", "m", "y"]:
+        number_format, parts = "m-d-yy", ["m", "d", "yy"]
+    text, rest = "", number_format
+    for part in parts:
+        before, _, rest = rest.partition(part)
+        kind = part[0].lower()
+        if kind == "y":
+            number = value.year % 100 if len(part) <= 2 else value.year
+        elif kind == "m":
+            number = value.month
+        else:
+            number = value.day
+        text += before.replace("\\", "").replace('"', "") + str(number)
+    return text
+
+
+def get_filename_cell_value(cell) -> str:
+    if isinstance(cell.value, (datetime.date, datetime.datetime)):
+        return date_cell_as_typed(cell)
+    return get_cell_value(cell)
+
+
 def combine_cell_value(cell1, cell2):
     result = ",".join(filter(None, (get_cell_value(cell1), get_cell_value(cell2))))
 
@@ -1084,6 +1121,12 @@ def get_url_and_parent_title(ws, wiki_spreadsheet, archive_unit_name, archive_cy
     if wiki_spreadsheet:
         title, _ = get_page_title_from_link(parent_title_cell, wiki_spreadsheet,
                                                       archive_cyrillic_unit_name, archive_unit_name)
+        if (url and "wiki" in url and parent_title_cell.hyperlink
+                and url != unquote(parent_title_cell.hyperlink.target.strip())):
+            # consistent_link replaced an apparently wrong link with the cell's
+            # contents: take the title from the url it chose, or every case on
+            # the sheet gets the title (and label) of the page the bad link names
+            title = url_to_title(url)
     else:
         title = archive_cyrillic_unit_name
     latin_title = archive_unit_name
@@ -1780,6 +1823,9 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
                     title = modified_title
                 _logger.warning(f"{curr_import_message}")
 
+            if wiki_spreadsheet and level == "case" and not in_first_cell and not additional_column:
+                raw_url, curr_import_message = page_url_for_file_only_row(title, raw_url, curr_import_message)
+
             if level == "volume":
                 if possible_hyphen_in_case_num:
                     availability = normalize_availability_value(get_cell_value(ws[f"D{r}"]))
@@ -1815,6 +1861,21 @@ def normalize_doc_type(doc_type: str | None) -> str | None:
         doc_type = "V"
     return doc_type
 
+def page_url_for_file_only_row(title: str, file_url: str, import_message: str) -> tuple[str, str]:
+    """Return (page url, import message) for a case row whose only link is the
+    file in the description cell ("Document without a page").
+
+    The page gets the case page's own url (the page may not exist yet), not the
+    file's: Pages are keyed by url, so a page stored under the file url is not
+    found once the wiki has the case page, and the updater creates a second page
+    with the same label. The file link stays the page's document (add_case_page
+    reads it from the description cell)."""
+    case_url = page_url_from_title(title)
+    if case_url == file_url:
+        return file_url, import_message
+    return case_url, add_to_message(import_message, f"page url set to {case_url}, file link {file_url}")
+
+
 def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
                   case_num_cell, case_num_cell_addr: str, case_num_col: str,
                   change_date: str | None, comments_col: int,
@@ -1848,7 +1909,17 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
         content_code_col_offs = content_code_col_offs + 1
         process_code_col_offs = process_code_col_offs + 1
 
-    filename = combine_cell_value(ws[file_name_cell_addr1], ws[file_name_cell_addr2])
+    filename_parts = []
+    for filename_cell_addr in (file_name_cell_addr1, file_name_cell_addr2):
+        filename_cell = ws[filename_cell_addr]
+        part = get_filename_cell_value(filename_cell)
+        if part and isinstance(filename_cell.value, (datetime.date, datetime.datetime)):
+            curr_import_message = add_to_message(
+                curr_import_message, f"filename in cell '{filename_cell_addr}', sheet '{ws.title}' "
+                                     f"is stored as a date; read as '{part}'")
+        if part:
+            filename_parts.append(part)
+    filename = ",".join(filename_parts) or None
     curated_filename = filename
     root_label = get_root_label(label)
     if not filename:
