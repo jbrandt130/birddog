@@ -1,3 +1,4 @@
+import copy
 import sys
 
 import requests
@@ -23,6 +24,83 @@ from birddog.log import get_logger
 from birddog.utility import UKR_TO_LAT
 
 DOC_WITHOUT_PAGE_MSG = "Document without a page"
+
+DOC_ONLY_FIELDS_ALL_CAPS = [
+    "OLD_doc_type",
+    "OLD_content_code",
+    "OLD_process_code",
+]
+DOC_ONLY_FIELDS = DOC_ONLY_FIELDS_ALL_CAPS + [
+    "pages_processed",
+    "processor",
+    "when_transcribed",
+    "language",
+    "filename",
+    "doc_url",
+    "doc_url",
+    "label",
+    "seq_label",
+]
+# user-curated document fields: conflicting values for one document are logged
+DOC_ATTRIBUTES = DOC_ONLY_FIELDS + ["comments"]
+DOC_AND_PAGE_FIELDS = [
+    "reference_date",
+    "availability",
+    "import_message",
+    "last_imported",
+    "level",
+    "root_label",
+    "years",
+    "description",
+]
+
+class DocumentDescription:
+    def __init__(self, **kwargs):
+        # Initialize the dictionary with the fixed keys set to None
+        self.data = {field: None for field in DOC_ATTRIBUTES}
+
+        # Populate with any valid initial values passed in
+        for key, value in kwargs.items():
+            self.set_field(key, value)
+
+    def set_field(self, key, value):
+        if key not in DOC_ATTRIBUTES:
+            raise KeyError(
+                f"set_field: invalid field '{key}'. Allowed fields are: {DOC_ATTRIBUTES}"
+            )
+        self.data[key] = value
+
+    def get_field(self, key):
+        if key not in DOC_ATTRIBUTES:
+            raise KeyError(f"get_field: invalid field '{key}'.")
+        return self.data[key]
+
+    @classmethod
+    def create_batch(
+        cls, doc_urls: list[str], **common_fields
+    ) -> list["DocumentDescription"]:
+
+        records = []
+        for doc_url in doc_urls:
+            # Deepcopy common_fields to keep mutable values isolated per object
+            data = copy.deepcopy(common_fields)
+            data["doc_url"] = doc_url
+            records.append(cls(**data))
+
+        return records
+
+    def __repr__(self):
+        return f"Record({self.data})"
+
+
+def copy_excluding_fields(source: dict, exclude_fields: list[str]) -> dict:
+    excluded = set(exclude_fields)
+    return {
+        key: copy.deepcopy(value)
+        for key, value in source.items()
+        if key not in excluded
+    }
+
 
 def retry_on_transient_error(func, *args, max_retries=3, base_delay=2.0, max_delay=15.0, **kwargs):
     """
@@ -683,7 +761,7 @@ def doc_link_availability(doc_link: str, page_url: str, page_availability: str |
     A document's availability follows its own link: a red link means the file
     (or page) has not been created yet. A red-linked page does not make the
     files it links red; only a doc that is the page itself (a self-link) keeps
-    the page's red status. Otherwise the page's availability carries over.
+    the page's red status. Otherwise, the page's availability carries over.
     """
     is_redlinked, naked_link = is_url_redlinked(doc_link)
     if is_redlinked:
@@ -757,57 +835,79 @@ def merge_descriptions(sheet_description: str, list_description: str | None) -> 
     return f"{sheet_description}\n{PARENT_LIST_LABEL} {list_description}"
 
 
-def add_page(page: dict, page_table: list[dict], update_existing_page: bool) -> None:
+def add_page(page_with_docs: dict, page_table: list[dict]) -> None:
     """Merge a page entry into the page_table by title.
     If update_existing_page is True and a page with the necessary URL already exists,
     we update it instead of adding a new one.
     """
     #(re)set some fields
-    page = check_redlink(page)
-    url = page["url"]
+    page_with_docs = check_redlink(page_with_docs)
+    url = page_with_docs["url"]
     url = canonical_wiki_url(url)
-    page["url"] = url
+    page_with_docs["url"] = url
     # a red-linked parent's url is stored without the marker; match that here
-    parent_url = page.get("parent_url")
+    parent_url = page_with_docs.get("parent_url")
     if isinstance(parent_url, str) and parent_url:
-        page["parent_url"] = canonical_wiki_url(is_url_redlinked(parent_url)[1])
-    page["domain"] = domain_from_url(url)
-    page["last_imported"] = str(utc_now_dt().replace(microsecond=0))
-    page["label"] = delete_part_between_hyphen_and_slash(page["label"])
+        page_with_docs["parent_url"] = canonical_wiki_url(is_url_redlinked(parent_url)[1])
+    page_with_docs["domain"] = domain_from_url(url)
+    page_with_docs["last_imported"] = str(utc_now_dt().replace(microsecond=0))
+    page_with_docs["label"] = delete_part_between_hyphen_and_slash(page_with_docs["label"])
     # the spreadsheet description, kept when the updater refreshes description from the wiki
-    page["OLD_description"] = page.get("description") or None
+    page_with_docs["OLD_description"] = page_with_docs.get("description") or None
 
-    if update_existing_page:
-        # look for a page with this URL
-        existing_page = next((item for item in page_table if item.get("url") == url), None)
-        if existing_page:
-            # update the existing page
-            comments = page["comments"]
-            if comments:
-                existing_comments = existing_page["comments"]
-                if existing_comments:
-                    if existing_comments != comments:
-                        existing_page["comments"] = f"{existing_comments}; {comments}"
-                else:
-                    existing_page["comments"] = comments
-            doc_links = page["doc_links"]
-            if doc_links:
-                existing_doc_links = existing_page.get("doc_links", [])
-                if existing_doc_links:
-                    doc_links = doc_links + existing_doc_links
-                # get rid of duplicates
-                doc_links = list(set(doc_links))
-                existing_page["doc_links"] = doc_links
-            description = page["description"]
-            if description:
-                # the sheet's own description (A2) wins over the parent list's
-                # one; when they differ OLD_description keeps both
-                existing_description = existing_page.get("description", "")
-                existing_page["description"] = description
-                existing_page["OLD_description"] = merge_descriptions(description, existing_description)
-            return
+    # copy the page fields
+    page_table_entry = copy_excluding_fields(page_with_docs, DOC_ONLY_FIELDS)
+    # add a list of page fields
+    doc_links = page_with_docs["doc_links"]
+    docs_data = DocumentDescription.create_batch(
+        doc_links,
+        OLD_doc_type=page_with_docs.get("OLD_doc_type"),
+        OLD_content_code=page_with_docs.get("OLD_content_code"),
+        OLD_process_code=page_with_docs.get("OLD_process_code"),
+        pages_processed=page_with_docs.get("pages_processed"),
+        processor=page_with_docs.get("processor"),
+        when_transcribed=page_with_docs.get("when_transcribed"),
+        language=page_with_docs.get("language"),
+        filename=page_with_docs.get("filename"),
+        comments=page_with_docs.get("comments"),
+        label=page_with_docs.get("label"),
+        seq_label=page_with_docs.get("seq_label"),
+    )
+    page_table_entry["docs_data"] = docs_data
 
-    page_table.append(page)
+    # look for a page with this URL
+    existing_page = next((item for item in page_table if item.get("url") == url), None)
+    if existing_page:
+        # update the existing page
+        comments = page_table_entry["comments"]
+        if comments:
+            existing_comments = existing_page["comments"]
+            if existing_comments:
+                if existing_comments != comments:
+                    existing_page["comments"] = f"{existing_comments}; {comments}"
+            else:
+                existing_page["comments"] = comments
+        if docs_data:
+            existing_doc_data = existing_page.get("docs_data", [])
+            existing_doc_links = existing_page.get("doc_links", [])
+            if existing_doc_data:
+                docs_data = docs_data + existing_doc_data
+                doc_links = doc_links + existing_doc_links
+            # get rid of duplicates
+            docs_data = list({doc.get_field("doc_url"): doc for doc in docs_data}.values())
+            existing_page["docs_data"] = docs_data
+            doc_links = list(set(doc_links))
+            existing_page["doc_links"] = doc_links
+        description = page_table_entry["description"]
+        if description:
+            # the sheet's own description (A2) wins over the parent list's
+            # one; when they differ OLD_description keeps both
+            existing_description = existing_page.get("description", "")
+            existing_page["description"] = description
+            existing_page["OLD_description"] = merge_descriptions(description, existing_description)
+        return
+
+    page_table.append(page_table_entry)
 
 
 def normalize_to_int_str(s: str) -> str:
@@ -1473,7 +1573,7 @@ def add_opus_page(page_table, ws, r, title, url, label, change_date, timestamp, 
         "parent_url": parent_url,
         "comments": get_cell_value(ws[f"O{r}"]),
         "import_message": import_message,
-    }, page_table, False)
+    }, page_table)
 
 
 def add_fund_page_if_necessary(ws, wiki_spreadsheet, archive_title, archive_url, title, latin_title, url,
@@ -1507,7 +1607,7 @@ def add_fund_page_if_necessary(ws, wiki_spreadsheet, archive_title, archive_url,
         "parent": archive_title,
         "parent_url": archive_url,
         "comments": comments,
-    }, page_table, False)
+    }, page_table)
 
 
 def process_archive_sheet(ws, wiki_spreadsheet, archive_latin_name, archive_cyrillic_name,
@@ -1547,7 +1647,7 @@ def process_archive_sheet(ws, wiki_spreadsheet, archive_latin_name, archive_cyri
         "parent": "",
         "parent_url": "",
         "comments": comments,
-    }, page_table, False)
+    }, page_table)
 
     fund_dictionary = {}
 
@@ -1629,8 +1729,7 @@ def process_fund_sheet(ws, wiki_spreadsheet, archive_url, archive_name, fund_id,
             "parent_url": archive_url,
             "comments": comments,
         },
-        page_table,
-        True
+        page_table
     )
 
     #the header row can be 5, 6 or 7
@@ -1736,8 +1835,7 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
             "import_message": import_message,
             "comments": comments,
             },
-            page_table,
-            True
+            page_table
         )
 
     usual_case_number_found = False
@@ -1981,7 +2079,7 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
         "pages_processed": pages_processed,
         "when_transcribed": when_transcribed,
         "language": language,
-    }, page_table, False)
+    }, page_table)
 
 
 def normalize_process_code(process_code: str | None, import_message: str) -> tuple[str | None, str]:
@@ -2209,36 +2307,6 @@ def import_spreadsheet(sw_filepath, actually_write=True):
     if not actually_write:
         return
 
-    doc_only_fields_all_caps = {
-        "OLD_doc_type",
-        "OLD_content_code",
-        "OLD_process_code",
-    }
-    doc_only_fields = doc_only_fields_all_caps | {
-        "pages_processed",
-        "processor",
-        "when_transcribed",
-        "language",
-        "filename",
-    }
-
-    # user-curated document fields: conflicting values for one document are logged
-    curated_doc_fields = doc_only_fields | {"comments"}
-
-    doc_and_page_fields = {
-        "comments",
-        "reference_date",
-        "availability",
-        "import_message",
-        "last_imported",
-        "level",
-        "label",
-        "seq_label",
-        "root_label",
-        "years",
-        "description",
-    }
-
     # Step 1: validate all page records, remove any invalid ones
     output_pages_dict = {}
     page_data_dict = {}
@@ -2251,7 +2319,7 @@ def import_spreadsheet(sw_filepath, actually_write=True):
             continue
 
         # upload the page record
-        page_payload = {k: v for k, v in page.items() if k not in doc_only_fields}
+        page_payload = {k: v for k, v in page.items() if k not in DOC_ONLY_FIELDS}
         abort_page = False
         while True:
             try:
@@ -2275,17 +2343,22 @@ def import_spreadsheet(sw_filepath, actually_write=True):
             # unite the document lists
             doc_links1 = existing_payload.get("doc_links")
             if doc_links1:
+                docs_data1 = existing_payload.get("docs_data")
                 doc_links2 = page_payload.get("doc_links")
                 if doc_links2:
                     doc_links = doc_links1 + doc_links2
+                    docs_data = docs_data1 + page_payload.get("docs_data")
                 else:
                     doc_links = doc_links1
+                    docs_data = docs_data1
                 # delete duplicate links
                 doc_links = list(set(doc_links))
+                docs_data = list({doc.get_field("doc_url"): doc for doc in docs_data}.values())
                 if doc_links and doc_links1 != doc_links2:
                     _logger.warning(f"Uniting document lists for pages {page.get('title')} and "
                                  f"{existing_payload.get("title")}")
                     page_payload["doc_links"] = doc_links
+                    page_payload["docs_data"] = docs_data
             # fix the title and the label
             title1 = existing_payload.get("title", "")
             title2 = page_payload.get("title", "")
@@ -2379,40 +2452,43 @@ def import_spreadsheet(sw_filepath, actually_write=True):
     output_docs: dict[str, dict[str, Any]] = {}
     doc_link_dict: dict[str, list[dict[str, Any]]] = {}
     for output_page in output_pages:
-        doc_links = output_page.get("doc_links")
+        page_url = output_page.get("url")
+        output_data_set = page_data_dict.get(page_url, {})
+        doc_links = output_data_set.get("doc_links")
+        if doc_links and isinstance(doc_links, str):
+            doc_links = [doc_links]
+        docs_data = output_data_set.get("docs_data")
+        assert len(doc_links) == len(docs_data),  (f"There are {len(doc_links)} document links but "
+             f"{len(docs_data)} document data sets for {output_data_set.get("label")}!")
         if doc_links:
-            if isinstance(doc_links, str):
-                doc_links = [doc_links]
-            if not isinstance(doc_links, (list, tuple)):
-                raise TypeError("doc_links must be str, list or tuple")
+            if not isinstance(doc_links, list):
+                raise TypeError("doc_links must be str or list")
 
-            for doc_link in doc_links:
-                doc_link, doc_availability = doc_link_availability(
-                    doc_link, output_page.get("url"), output_page.get("availability"))
+            for doc_data in docs_data:
+                doc_url = doc_data.get_field("doc_url")
+                doc_url, doc_availability = doc_link_availability(
+                    doc_url, page_url, output_data_set.get("availability"))
                 # quote for document titles that contain protected characters such as "?"
-                quoted_record = form_document_record(doc_link)
+                quoted_record = form_document_record(doc_url)
 
                 # OLD_page_description keeps the spreadsheet description: page_description
                 # is overwritten from the wiki by the updater's page lookups.
                 doc_payload: dict[str, Any] = {
-                    "page_description": output_page["description"],
-                    "OLD_page_description": output_page.get("OLD_description") or output_page["description"],
+                    "page_description": output_data_set["description"],
+                    "OLD_page_description": output_data_set.get("OLD_description") or output_data_set["description"],
                 }
 
-                for joint_field in doc_and_page_fields:
-                    if joint_field in output_page:
-                        doc_payload[joint_field] = output_page[joint_field]
+                for joint_field in DOC_AND_PAGE_FIELDS:
+                    if joint_field in output_data_set:
+                        doc_payload[joint_field] = output_data_set[joint_field]
                 if doc_availability is not None:
                     doc_payload["availability"] = doc_availability
                 doc_payload.update(quoted_record)
 
-                page_url = output_page.get("url")
-                page = page_data_dict.get(page_url, {})
-                for k in doc_only_fields:
-                    if k in page:
-                        doc_payload[k] = page[k]
+                for k in DOC_ONLY_FIELDS:
+                    doc_payload[k] = doc_data.get_field(k)
 
-                for doc_field in doc_only_fields_all_caps:
+                for doc_field in DOC_ONLY_FIELDS_ALL_CAPS:
                     if doc_field in doc_payload and doc_payload[doc_field] is not None:
                         # a blank cell is no code, not "" (an invalid select value)
                         doc_payload[doc_field] = doc_payload[doc_field].strip().upper() or None
@@ -2431,7 +2507,7 @@ def import_spreadsheet(sw_filepath, actually_write=True):
                     if prior_payload.get("wikisource_url") and not doc_payload.get("wikisource_url"):
                         doc_payload["wikisource_url"] = prior_payload["wikisource_url"]
                     conflicts = sorted(
-                        k for k in curated_doc_fields
+                        k for k in DOC_ATTRIBUTES
                         if prior_payload.get(k) and doc_payload.get(k)
                         and prior_payload[k] != doc_payload[k]
                     )
@@ -2546,7 +2622,7 @@ def process_dir(dir_path, actually_write=True):
 #testing
 if __name__ == "__main__":
 #    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DAKO-D-general-wiki-20261124.xlsx"
-#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-D-wiki-20261124b.xlsx"
-#    import_spreadsheet(filepath, True)
-    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
-    process_dir(_dir_path)
+    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHGO-D-wiki-20261127.xlsx"
+    import_spreadsheet(filepath, True)
+#    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
+#    process_dir(_dir_path)
