@@ -1,3 +1,4 @@
+import colorsys
 import copy
 import sys
 
@@ -18,6 +19,8 @@ from typing import Any, Literal
 from urllib.parse import parse_qs, quote, unquote, urlparse, urlunparse
 
 from openpyxl import load_workbook
+from openpyxl.utils import column_index_from_string
+from PIL import ImageColor
 
 from birddog.abstract_database import And, FailedIO, InvalidFieldValue
 from birddog.log import get_logger
@@ -40,6 +43,8 @@ DOC_ONLY_FIELDS = DOC_ONLY_FIELDS_ALL_CAPS + [
     "doc_url",
     "label",
     "seq_label",
+    "anomaly",
+    "anomaly_comment"
 ]
 # user-curated document fields: conflicting values for one document are logged
 DOC_ATTRIBUTES = DOC_ONLY_FIELDS + ["comments"]
@@ -53,6 +58,25 @@ DOC_AND_PAGE_FIELDS = [
     "years",
     "description",
 ]
+
+
+def _nearest_color_name(rgb: str) -> str | None:
+    if len(rgb) != 6 or not re.fullmatch(r"[0-9A-Fa-f]{6}", rgb):
+        return None
+
+    red, green, blue = (int(rgb[index:index + 2], 16) for index in (0, 2, 4))
+
+    def color_distance(name: str) -> float:
+        candidate_red, candidate_green, candidate_blue = ImageColor.getrgb(name)[:3]
+        red_mean = (red + candidate_red) / 2
+        return (
+            (2 + red_mean / 256) * (red - candidate_red) ** 2
+            + 4 * (green - candidate_green) ** 2
+            + (2 + (255 - red_mean) / 256) * (blue - candidate_blue) ** 2
+        )
+
+    return min(ImageColor.colormap, key=color_distance)
+
 
 class DocumentDescription:
     def __init__(self, **kwargs):
@@ -743,6 +767,94 @@ def combine_cell_value(cell1, cell2):
     return result if result else None
 
 
+def _is_neutral_or_near_black(rgb: str) -> bool:
+    if not re.fullmatch(r"[0-9A-Fa-f]{8}", rgb):
+        return False
+
+    red, green, blue = (int(rgb[index:index + 2], 16) for index in (2, 4, 6))
+    brightest = max(red, green, blue)
+    return (
+        brightest <= 40
+        or brightest - min(red, green, blue) <= max(12, brightest * 0.08)
+    )
+
+
+def _is_blue(rgb: str) -> bool:
+    if not re.fullmatch(r"(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})", rgb):
+        return False
+
+    rgb = rgb[-6:]
+    red, green, blue = (int(rgb[index:index + 2], 16) for index in (0, 2, 4))
+    hue, saturation, _ = colorsys.rgb_to_hsv(red, green, blue)
+    return 0.52 <= hue <= 0.75 and saturation >= 0.2
+
+
+def _describe_excel_color(color, ignore_blue: bool, *, ignore_default_theme: bool = False,
+                          indexed_colors: tuple[str, ...] | None = None) -> str | None:
+    if color is None or color.type == "auto":
+        return None
+
+    value = getattr(color, color.type, None)
+    if value is None or value == "00000000" or value == 64:
+        return None
+    rgb = value if color.type == "rgb" and isinstance(value, str) else None
+    if (
+        color.type == "indexed"
+        and isinstance(value, int)
+        and indexed_colors
+        and 0 <= value < len(indexed_colors)
+    ):
+        rgb = indexed_colors[value]
+    if rgb and _is_neutral_or_near_black(rgb):
+        return None
+    if ignore_blue and (
+        (color.type == "theme" and value == 10)
+        or (rgb and _is_blue(rgb))
+    ):
+        return None
+    if ignore_default_theme and color.type == "theme" and value == 1:
+        return None
+
+    description = f"{color.type} {value}"
+    if color.type == "rgb" and isinstance(value, str):
+        name = _nearest_color_name(value[-6:])
+        if name:
+            description += f" ({name})"
+    return description
+
+
+def check_colour(ws, r: int, start_column: str | int, finish_column: str | int) -> tuple[bool, str|None]:
+    start = column_index_from_string(start_column) if isinstance(start_column, str) else start_column
+    finish = column_index_from_string(finish_column) if isinstance(finish_column, str) else finish_column
+    indexed_colors = getattr(ws.parent, "_colors", None)
+
+    for column in range(start, finish + 1):
+        cell = ws.cell(row=r, column=column)
+        if cell.fill.fill_type:
+            for fill_color in (cell.fill.fgColor, cell.fill.bgColor):
+                color = _describe_excel_color(
+                    fill_color, False, indexed_colors=indexed_colors
+                )
+                if color:
+                    msg = f"background color found in cell {cell.coordinate}: {color}"
+                    _logger.info(msg)
+                    return True, msg
+
+        if cell.value is not None:
+            color = _describe_excel_color(
+                cell.font.color,
+                True,
+                ignore_default_theme=True,
+                indexed_colors=indexed_colors,
+            )
+            if color:
+                msg = f"colored text found in the cell {cell.coordinate}: {cell.value!r}, color {color}"
+                _logger.info(msg)
+                return True, msg
+
+    return False, None
+
+
 def is_url_redlinked(url):
     is_redlinked = False  #default
     naked_url = url  #default
@@ -872,6 +984,8 @@ def add_page(page_with_docs: dict, page_table: list[dict]) -> None:
         comments=page_with_docs.get("comments"),
         label=page_with_docs.get("label"),
         seq_label=page_with_docs.get("seq_label"),
+        anomaly=page_with_docs.get("anomaly"),
+        anomaly_comment=page_with_docs.get("anomaly_comment"),
     )
     page_table_entry["docs_data"] = docs_data
 
@@ -1553,27 +1667,33 @@ def opus_like_sheet(ws):
 
 
 def add_opus_page(page_table, ws, r, title, url, label, change_date, timestamp, source_type,
-                  parent_name, parent_url, level, availability, import_message):
+    parent_name, parent_url, level, availability, import_message, anomaly: bool, anomaly_comment: str | None):
+    
     import_message, doc_links = get_doc_links(ws, f"B{r}", import_message, url)
-    add_page({
-        "title": title,
-        "url": url,
-        "label": label,
-        "root_label": get_root_label(label),
-        "seq_label": sequential_page_label(label),
-        "level": level,
-        "change_date": change_date,
-        "reference_date": timestamp,
-        "description": get_cell_value(ws[f"B{r}"]),
-        "years": get_cell_value(ws[f"C{r}"]),
-        "availability": availability,
-        "doc_links": doc_links,
-        "source_type": source_type,
-        "parent": parent_name,
-        "parent_url": parent_url,
-        "comments": get_cell_value(ws[f"O{r}"]),
-        "import_message": import_message,
-    }, page_table)
+    add_page(
+        {
+            "title": title,
+            "url": url,
+            "label": label,
+            "root_label": get_root_label(label),
+            "seq_label": sequential_page_label(label),
+            "level": level,
+            "change_date": change_date,
+            "reference_date": timestamp,
+            "description": get_cell_value(ws[f"B{r}"]),
+            "years": get_cell_value(ws[f"C{r}"]),
+            "availability": availability,
+            "doc_links": doc_links,
+            "source_type": source_type,
+            "parent": parent_name,
+            "parent_url": parent_url,
+            "comments": get_cell_value(ws[f"O{r}"]),
+            "import_message": import_message,
+            "anomaly": anomaly,
+            "anomaly_comment": anomaly_comment,
+        },
+        page_table,
+    )
 
 
 def add_fund_page_if_necessary(ws, wiki_spreadsheet, archive_title, archive_url, title, latin_title, url,
@@ -1589,25 +1709,32 @@ def add_fund_page_if_necessary(ws, wiki_spreadsheet, archive_title, archive_url,
     comments = get_cell_value(ws[f"O{r}"])
     label = general_page_label(latin_title, title, wiki_spreadsheet)
     import_message, doc_links = get_doc_links(ws, f"B{r}", "", url)
-    add_page({
-        "title": title,
-        "url": url,
-        "label": label,
-        "root_label": get_root_label(label),
-        "seq_label": sequential_page_label(label),
-        "level": "fond",
-        "change_date": change_date,
-        "reference_date": timestamp,
-        "description": get_cell_value(ws[f"B{r}"]),
-        "years": get_cell_value(ws[f"C{r}"]),
-        "availability": availability,
-        "doc_links": doc_links,
-        "source_type": source_type,
-        "import_message": import_message,
-        "parent": archive_title,
-        "parent_url": archive_url,
-        "comments": comments,
-    }, page_table)
+    anomaly, anomaly_comment = check_colour(ws, r, "A", "O")
+
+    add_page(
+        {
+            "title": title,
+            "url": url,
+            "label": label,
+            "root_label": get_root_label(label),
+            "seq_label": sequential_page_label(label),
+            "level": "fond",
+            "change_date": change_date,
+            "reference_date": timestamp,
+            "description": get_cell_value(ws[f"B{r}"]),
+            "years": get_cell_value(ws[f"C{r}"]),
+            "availability": availability,
+            "doc_links": doc_links,
+            "source_type": source_type,
+            "import_message": import_message,
+            "parent": archive_title,
+            "parent_url": archive_url,
+            "comments": comments,
+            "anomaly": anomaly,
+            "anomaly_comment": anomaly_comment,
+        },
+        page_table,
+    )
 
 
 def process_archive_sheet(ws, wiki_spreadsheet, archive_latin_name, archive_cyrillic_name,
@@ -1771,8 +1898,9 @@ def process_fund_sheet(ws, wiki_spreadsheet, archive_url, archive_name, fund_id,
             curr_import_message = check_url_sanity(False, raw_url, curr_import_message, wiki_spreadsheet,
                 necessary_parts, title, ws.title, opus_num_cell_addr)
             label = general_page_label(latin_title, title, wiki_spreadsheet)
-            add_opus_page(page_table, ws, r, title, raw_url, label, change_date, timestamp,
-                          source_type, parent_name, fund_url, "opus", availability, curr_import_message)
+            anomaly, anomaly_comment = check_colour(ws, r, 'A', 'O')
+            add_opus_page(page_table, ws, r, title, raw_url, label, change_date, timestamp, source_type,
+                parent_name, fund_url, "opus", availability, curr_import_message, anomaly, anomaly_comment)
     return page_table, fund_url
 
 
@@ -1933,7 +2061,7 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
                     curr_import_message = f"Volume in {title}"
                     _logger.warning(curr_import_message)
                 add_opus_page(page_table, ws, r, title, raw_url, label, change_date, timestamp, source_type, opus_title,
-                              fund_url, level, availability, curr_import_message)
+                              fund_url, level, availability, curr_import_message, False, None)
             else:
                 language, curr_import_message = get_language(ws, f"{chr(comments_col + 8)}{r}", curr_import_message)
                 add_case_page(additional_column, possible_hyphen_in_case_num,
@@ -2044,6 +2172,8 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
     pages_processed = get_cell_int_value(ws[pages_processed_cell_addr1]) + \
         get_cell_int_value(ws[pages_processed_cell_addr2])
 
+    anomaly, anomaly_comment = check_colour(ws, r, case_num_col, comments_col + 8)
+
     if not doc_links and any((doc_type, content_code, process_code, comments, curated_filename,
                               processor, pages_processed, when_transcribed, language)):
         # no file yet, but the row holds the team's work (columns D..O): keep it
@@ -2079,6 +2209,8 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
         "pages_processed": pages_processed,
         "when_transcribed": when_transcribed,
         "language": language,
+        "anomaly" : anomaly,
+        "anomaly_comment": anomaly_comment,
     }, page_table)
 
 
