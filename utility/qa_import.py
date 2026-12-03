@@ -195,11 +195,16 @@ def load_index(db, root_label, normalize):
 def fetch_by_url(db, index, table, urls):
     """Look up records whose urls lie outside the archive's root label."""
     urls = sorted(set(urls))
-    for i in range(0, len(urls), 5):
-        chunk = urls[i:i + 5]
-        fields = PAGE_FIELDS if table == "Pages" else DOC_FIELDS
-        for rec in _scan(db, table, ("url", "in", chunk), fields):
-            (index.add_page if table == "Pages" else index.add_doc)(rec)
+    fields = PAGE_FIELDS if table == "Pages" else DOC_FIELDS
+    add = index.add_page if table == "Pages" else index.add_doc
+    # an 'in' filter cannot hold a url with a comma: look those up one by one
+    plain = [u for u in urls if "," not in u]
+    for url in (u for u in urls if "," in u):
+        for rec in _scan(db, table, ("url", "eq", url), fields):
+            add(rec)
+    for i in range(0, len(plain), 5):
+        for rec in _scan(db, table, ("url", "in", plain[i:i + 5]), fields):
+            add(rec)
 
 
 # ---------------------------------------------------------------- sheets
