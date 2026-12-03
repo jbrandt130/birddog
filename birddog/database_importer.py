@@ -1551,7 +1551,7 @@ def get_language(ws, cell_address, import_message):
     if language:
         if language.lower() == "various":
             language = None
-            import_message = f"{import_message}; languages marked as {language}"
+            import_message = add_to_message(import_message, f"{import_message}; languages marked as {language}")
         else:
             parts = re.split(r"[/;,& ]+", language)
             # spreadsheet abbreviations and misspellings -> Documents.language options
@@ -1809,7 +1809,8 @@ def process_archive_sheet(ws, wiki_spreadsheet, archive_latin_name, archive_cyri
                 else:
                     curr_source_type, label = get_label_source_type(latin_title, source_type, title, wiki_spreadsheet)
                     language, import_message = get_language(ws, f"O{r}", import_message)
-                    add_case_page(False, False, fund_num_cell, fund_num_cell_addr,
+                    case_name = normalize_to_int_str(str(fund_num_cell.value))
+                    add_case_page(False, False, case_name, fund_num_cell_addr,
                         "A", change_date, ord("G"), import_message, curr_source_type, '',
                         label, lower_level, '', archive_name, archive_url,
                         page_table, r, url, timestamp, title, wiki_spreadsheet, ws, language)
@@ -1967,6 +1968,7 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
         )
 
     usual_case_number_found = False
+    case_number_dict: dict[str, int] = {}
     for r in range(hdr_row + 1, ws.max_row + 1):
         case_num_cell_addr = f"{case_num_col}{r}"
         case_num_cell = ws[case_num_cell_addr]
@@ -2063,9 +2065,19 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
                 add_opus_page(page_table, ws, r, title, raw_url, label, change_date, timestamp, source_type, opus_title,
                               fund_url, level, availability, curr_import_message, False, None)
             else:
-                language, curr_import_message = get_language(ws, f"{chr(comments_col + 8)}{r}", curr_import_message)
+                language, curr_import_message = get_language(ws,
+                    f"{chr(comments_col + 8)}{r}", curr_import_message)
+                case_name = normalize_to_int_str(str(case_num_cell.value))
+                if case_name in case_number_dict:
+                    prev_row = case_number_dict[case_name]
+                    mess = f"Rows {prev_row} and {r} in sheet {ws.title} describe the same case {case_name}"
+                    _logger.warning(mess)
+                    curr_import_message = add_to_message(curr_import_message, mess)
+                else:
+                    case_number_dict[case_name] = r
+
                 add_case_page(additional_column, possible_hyphen_in_case_num,
-                    case_num_cell, cell_addr_for_msg, case_num_col, change_date,
+                    case_name, cell_addr_for_msg, case_num_col, change_date,
                     comments_col, curr_import_message, curr_source_type, fund_name, label, level, opus_name,
                     opus_title, opus_url, page_table, r, raw_url, timestamp, title, wiki_spreadsheet, ws, language)
 
@@ -2102,14 +2114,49 @@ def page_url_for_file_only_row(title: str, file_url: str, import_message: str) -
     return case_url, add_to_message(import_message, f"page url set to {case_url}, file link {file_url}")
 
 
+def verify_filename_in_label(filename: str, label: str) -> bool:
+    """
+    Extracts the integers from the last three hyphen-separated segments of `filename`
+    and the last three slash-separated segments of `label` (stripping any non-digit
+    prefixes or suffixes), and verifies that they match in exact order.
+
+    Args:
+        filename: A hyphen-separated string (e.g., 'DACHKO-v1-a1b-16x').
+        label: A slash-separated string (e.g., 'DACHKO/p1/s1/item16').
+
+    Returns:
+        True if both strings have at least three segments and their last three
+        extracted integers match in exact order; False otherwise.
+        If there is a hyphen in label, we do not perform the test.
+    """
+    if "-" in label:
+        return True
+
+    file_parts = filename.split('-')[-3:]
+    label_parts = label.split('/')[-3:]
+
+    if len(file_parts) < 3 or len(label_parts) < 3:
+        return False
+
+    for f_part, l_part in zip(file_parts, label_parts):
+        f_match = re.search(r'\d+', f_part)
+        l_match = re.search(r'\d+', l_part)
+
+        if not f_match or not l_match:
+            return False
+
+        if f_match.group(0) != l_match.group(0):
+            return False
+
+    return True
+
 def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
-                  case_num_cell, case_num_cell_addr: str, case_num_col: str,
+                  case_name: str, case_num_cell_addr: str, case_num_col: str,
                   change_date: str | None, comments_col: int,
                   curr_import_message: Literal['', 'Document without a page', 'Old case numbering', 'Other case numbering'] | Any,
                   curr_source_type, fund_name, label: str | Any, level, opus_name,
                   opus_title: str | None | Any, opus_url: str, page_table: list, r: int, raw_url: str,
                   timestamp: str | None, title, wiki_spreadsheet, ws, language):
-    case_name = normalize_to_int_str(str(case_num_cell.value))
     necessary_parts = [fund_name, opus_name, case_name]
     curr_import_message = check_url_sanity(additional_column or possible_hyphen_in_case_num, raw_url,
         curr_import_message, wiki_spreadsheet, necessary_parts, title, ws.title, case_num_cell_addr)
@@ -2147,10 +2194,16 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
             filename_parts.append(part)
     filename = ",".join(filename_parts) or None
     curated_filename = filename
-    root_label = get_root_label(label)
-    if not filename:
-        filename = label.lstrip("/").replace("/", "-")
+    filename_from_label = label.lstrip("/").replace("/", "-")
+    if filename:
+        if not verify_filename_in_label(filename, label):
+            mess = f"Filename {filename} does not match the label {label}, row {r}, sheet '{ws.title}'"
+            _logger.warning(mess)
+            curr_import_message = add_to_message(curr_import_message, mess)
+    else:
+        filename = filename_from_label
 
+    root_label = get_root_label(label)
     process_code = get_cell_value(ws[f"{chr(ord(case_num_col) + process_code_col_offs)}{r}"], True)  # F
     process_code, curr_import_message = normalize_process_code(process_code, curr_import_message)
 
@@ -2754,7 +2807,7 @@ def process_dir(dir_path, actually_write=True):
 #testing
 if __name__ == "__main__":
 #    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DAKO-D-general-wiki-20261124.xlsx"
-    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHGO-D-wiki-20261127.xlsx"
-    import_spreadsheet(filepath, True)
-#    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
-#    process_dir(_dir_path)
+#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHGO-D-wiki-20261127.xlsx"
+#    import_spreadsheet(filepath, True)
+    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
+    process_dir(_dir_path)
