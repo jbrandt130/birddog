@@ -505,6 +505,80 @@ class TestFileOnlyCaseRow(unittest.TestCase):
         self.assertEqual(page["OLD_process_code"], "C3")
 
 
+class TestNoLinkCaseRow(unittest.TestCase):
+    """A case row with no link in the case number cell nor in the description
+    cell (DAHEO R-434-1, case 44: the PDF is to be combined from links typed in
+    Comments) is imported, keyed by the red-linked url of its case title."""
+
+    _FUND = "https://kherson.archives.gov.ua/fond-r-434/"
+    _PAGE = f"{_WS}/wiki/Архів:ДАХЕО-Р/R-434/1/44"
+
+    def _pages(self):
+        from openpyxl import Workbook
+        from birddog import database_importer as di
+        ws = Workbook().active
+        ws.title = "DAHEO R-434-1"
+        for addr, value in {"A1": "DAHEO", "C1": "archive", "G1": "R-434", "H1": 1.0,
+                            "K1": "change date:", "L1": "22 Nov 2026",
+                            "N1": "reference date:", "O1": "22 Nov 2026",
+                            "A2": "Statistical Bureau", "C3": "source:", "D3": self._FUND,
+                            "A4": "Opus link(s):"}.items():
+            ws[addr] = value
+        ws["D3"].hyperlink = self._FUND
+        headers = ["Case #, link", "Case description, file link", "Date(s)", "Doc type", "Content",
+                   "Process", "Comments", "Priority file name", "Processor", "Pages processed",
+                   "Other file name", "Processor", "Pages processed", "When transcribed",
+                   "Extra language(s)"]
+        for col, header in zip("ABCDEFGHIJKLMNO", headers):
+            ws[f"{col}6"] = header
+        ws["A7"] = 39.0
+        ws["B7"] = "Case 39"
+        ws["B7"].hyperlink = "https://kherson.archives.gov.ua/wp-content/uploads/2022/09/fr434_1_39.pdf"
+        ws["A8"] = 44.0
+        ws["B8"] = "Cards 44"
+        ws["F8"] = "P1"
+        ws["G8"] = "PDF created by combining 2 links: https://x/fr434_1_44_1.pdf + https://x/fr434_1_44_2.pdf"
+        ws["H8"] = "R-434-1-44"
+        ws["J8"] = 400
+        ws["A9"] = 45.0
+        ws["B9"] = "Case 45"
+        change_date_col = di.find_header_in_row(ws, 1, "I", "Z", di.CHANGE_DATE_HDR)
+        ref_date_col = di.find_header_in_row(ws, 1, chr(change_date_col + 2), "Z", di.REF_DATE_HDR)
+        with mock.patch.object(di._logger, "warning"):
+            table = di.process_opus_sheet(ws, False, "DAHEO-R/R-434/1", "ДАХЕО-Р/R-434/1", "R-434", "1",
+                                          self._FUND, change_date_col, ref_date_col)
+        return {page["title"]: page for page in table}
+
+    def test_row_with_curated_values_is_imported(self):
+        page = self._pages()["ДАХЕО-Р/R-434/1/44"]
+        self.assertEqual(page["url"], self._PAGE)
+        self.assertEqual(page["availability"], "redlinked")
+        self.assertIn("no link in the case row (cell 'A8', sheet 'DAHEO R-434-1'); page url built from the title",
+                      page["import_message"])
+        self.assertNotIn("Document without a page", page["import_message"])
+        doc = page["docs_data"][0]
+        self.assertEqual(doc.get_field("doc_url"), f"{self._PAGE}?{_RED}")
+        self.assertEqual(doc.get_field("OLD_process_code"), "P1")
+        self.assertEqual(doc.get_field("filename"), "R-434-1-44")
+        self.assertEqual(doc.get_field("pages_processed"), 400)
+
+    def test_row_without_values_is_a_page_without_documents(self):
+        page = self._pages()["ДАХЕО-Р/R-434/1/45"]
+        self.assertEqual(page["url"], f"{_WS}/wiki/Архів:ДАХЕО-Р/R-434/1/45")
+        self.assertEqual(page["docs_data"], [])
+
+    def test_file_only_row_is_unchanged(self):
+        page = self._pages()["ДАХЕО-Р/R-434/1/39"]
+        self.assertEqual(page["url"], "https://kherson.archives.gov.ua/wp-content/uploads/2022/09/fr434_1_39.pdf")
+        self.assertEqual(page["import_message"], "Document without a page")
+
+
+class TestArchiveNameToCyrillic(unittest.TestCase):
+    def test_daheo_p(self):
+        from birddog.database_importer import archive_name_to_cyrillic
+        self.assertEqual(archive_name_to_cyrillic("DAHEO-P"), "ДАХЕО-П")
+
+
 class TestOpusSourceLinkCorrected(unittest.TestCase):
     """Sheet DAKO R-3050-2: the source link in D3 points to opus 1, its text to
     opus 2. The importer uses the text, and the title must follow it."""
