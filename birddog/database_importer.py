@@ -41,8 +41,6 @@ DOC_ONLY_FIELDS = DOC_ONLY_FIELDS_ALL_CAPS + [
     "filename",
     "doc_url",
     "doc_url",
-    "label",
-    "seq_label",
     "anomaly",
     "anomaly_comment"
 ]
@@ -55,6 +53,8 @@ DOC_AND_PAGE_FIELDS = [
     "last_imported",
     "level",
     "root_label",
+    "label",
+    "seq_label",
     "years",
     "description",
 ]
@@ -982,8 +982,6 @@ def add_page(page_with_docs: dict, page_table: list[dict]) -> None:
         language=page_with_docs.get("language"),
         filename=page_with_docs.get("filename"),
         comments=page_with_docs.get("comments"),
-        label=page_with_docs.get("label"),
-        seq_label=page_with_docs.get("seq_label"),
         anomaly=page_with_docs.get("anomaly"),
         anomaly_comment=page_with_docs.get("anomaly_comment"),
     )
@@ -2670,7 +2668,7 @@ def import_spreadsheet(sw_filepath, actually_write=True):
                     doc_payload["availability"] = doc_availability
                 doc_payload.update(quoted_record)
 
-                for k in DOC_ONLY_FIELDS:
+                for k in DOC_ATTRIBUTES:
                     doc_payload[k] = doc_data.get_field(k)
 
                 for doc_field in DOC_ONLY_FIELDS_ALL_CAPS:
@@ -2806,8 +2804,8 @@ def process_dir(dir_path, actually_write=True):
 
 #testing
 if __name__ == "__main__":
-#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DAKO-D-general-wiki-20261124.xlsx"
-#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHGO-D-wiki-20261127.xlsx"
-#    import_spreadsheet(filepath, True)
-    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
-    process_dir(_dir_path)
+#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-D-wiki-20261201.xlsx"
+    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-R-wiki-20261201.xlsx"
+    import_spreadsheet(filepath, True)
+#    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
+#    process_dir(_dir_path)
