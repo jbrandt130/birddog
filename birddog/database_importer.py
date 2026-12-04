@@ -1383,6 +1383,8 @@ def archive_name_to_cyrillic(latin_name: str) -> str:
             return "ДАДО"
         case "DAHEO-D":
             return "ДАХЕО-Д"
+        case "DAHEO-P":
+            return "ДАХЕО-П"
         case "DAHEO-R":
             return "ДАХЕО-Р"
         case "DAHO":
@@ -2000,11 +2002,11 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
             usual_case_number_found = True
 
         raw_url, in_first_cell = get_url_from_2_cells(case_num_cell, case_descr_cell)
-        if raw_url == "":
-            # no link found - cannot proceed
-            continue
+        # no link in the case number cell nor in the description cell: the row
+        # is still imported, keyed by the case page url built from its title
+        no_link_row = raw_url == ""
         cell_addr_for_msg = case_num_cell_addr
-        if not in_first_cell and case_amount_column != case_num_col:
+        if not no_link_row and not in_first_cell and case_amount_column != case_num_col:
             case_amount_cell = ws[f"{case_amount_column}{r}"]
             if case_amount_cell.hyperlink is not None:
                 #CDIAK-wiki-20260409.xlsx sheet CDIAK 1164-1 contains old and new case numbering and the case link
@@ -2012,7 +2014,7 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
                 hyperlink = case_amount_cell.hyperlink
                 raw_url = unquote(hyperlink.target.strip())
                 in_first_cell = True
-        if not in_first_cell:
+        if not in_first_cell and not no_link_row:
             cell_addr_for_msg = case_descr_cell_addr
             if additional_column:
                 curr_import_message = "Other case numbering"
@@ -2049,7 +2051,11 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
                     title = modified_title
                 _logger.warning(f"{curr_import_message}")
 
-            if wiki_spreadsheet and level == "case" and not in_first_cell and not additional_column:
+            if no_link_row:
+                raw_url, curr_import_message = page_url_for_no_link_row(title, cell_addr_for_msg, ws.title,
+                                                                        curr_import_message)
+                _logger.warning(f"No link in row {r}, sheet '{ws.title}': {curr_import_message}")
+            elif wiki_spreadsheet and level == "case" and not in_first_cell and not additional_column:
                 raw_url, curr_import_message = page_url_for_file_only_row(title, raw_url, curr_import_message)
 
             if level == "volume":
@@ -2110,6 +2116,22 @@ def page_url_for_file_only_row(title: str, file_url: str, import_message: str) -
     if case_url == file_url:
         return file_url, import_message
     return case_url, add_to_message(import_message, f"page url set to {case_url}, file link {file_url}")
+
+
+NO_LINK_ROW_MSG = "no link in the case row"
+
+
+def page_url_for_no_link_row(title: str, cell_addr: str, sheet_title: str,
+                             import_message: str) -> tuple[str, str]:
+    """Return (page url, import message) for a case row with no link at all,
+    neither in the case number cell nor in the description cell (e.g. DAHEO-R
+    archive rows whose PDF is to be combined from links typed in Comments).
+
+    The page gets the url of its title, as a red link: the page may not exist,
+    and so a self-link record of the row's curated values is red too."""
+    page_url = page_url_from_title(title)
+    mess = f"{NO_LINK_ROW_MSG} (cell '{cell_addr}', sheet '{sheet_title}'); page url built from the title"
+    return f"{page_url}?{RED_SUBSTRING}", add_to_message(import_message, mess)
 
 
 def verify_filename_in_label(filename: str, label: str) -> bool:
