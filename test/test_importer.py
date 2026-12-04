@@ -223,20 +223,21 @@ class TestGetDocLinksRedlink(unittest.TestCase):
 
 class TestAddPageRedlink(unittest.TestCase):
     def _page(self, url, parent_url):
-        return {"title": "t", "url": url, "label": "DACHKO/1/1/40", "parent_url": parent_url}
+        return {"title": "t", "url": url, "label": "DACHKO/1/1/40", "parent_url": parent_url,
+                "doc_links": [], "comments": ""}
 
     def test_index_php_redlinked_page_is_redlinked_with_bare_parent(self):
         table = []
         add_page(self._page(
             canonical_wiki_url(f"{_WS}/w/index.php?title=Архів:ДАЧкО/1/1/40&{_RED}"),
-            canonical_wiki_url(f"{_WS}/w/index.php?title=Архів:ДАЧкО/1/1&{_RED}")), table, False)
+            canonical_wiki_url(f"{_WS}/w/index.php?title=Архів:ДАЧкО/1/1&{_RED}")), table)
         self.assertEqual(table[0]["availability"], "redlinked")
         self.assertEqual(table[0]["url"], f"{_WS}/wiki/Архів:ДАЧкО/1/1/40")
         self.assertEqual(table[0]["parent_url"], f"{_WS}/wiki/Архів:ДАЧкО/1/1")
 
     def test_linked_page_stays_linked(self):
         table = []
-        add_page(self._page(f"{_WS}/wiki/Архів:ДАЧкО/1/1/40", f"{_WS}/wiki/Архів:ДАЧкО/1/1"), table, False)
+        add_page(self._page(f"{_WS}/wiki/Архів:ДАЧкО/1/1/40", f"{_WS}/wiki/Архів:ДАЧкО/1/1"), table)
         self.assertEqual(table[0]["availability"], "linked")
         self.assertEqual(table[0]["parent_url"], f"{_WS}/wiki/Архів:ДАЧкО/1/1")
 
@@ -371,10 +372,10 @@ class TestSheetDescription(unittest.TestCase):
 
     def test_sheet_a2_wins_and_old_description_keeps_both(self):
         table = []
-        add_page(self._page("Civil registration books of Cherkasy region, Zolotonosha city"), table, False)
+        add_page(self._page("Civil registration books of Cherkasy region, Zolotonosha city"), table)
         self.assertEqual(table[0]["OLD_description"],
                          "Civil registration books of Cherkasy region, Zolotonosha city")
-        add_page(self._page("Civil registration books, Zolotonosha"), table, True)
+        add_page(self._page("Civil registration books, Zolotonosha"), table)
         self.assertEqual(len(table), 1)
         self.assertEqual(table[0]["description"], "Civil registration books, Zolotonosha")
         self.assertEqual(table[0]["OLD_description"],
@@ -383,8 +384,8 @@ class TestSheetDescription(unittest.TestCase):
 
     def test_same_description_is_not_repeated(self):
         table = []
-        add_page(self._page("Uman council"), table, False)
-        add_page(self._page("Uman council"), table, True)
+        add_page(self._page("Uman council"), table)
+        add_page(self._page("Uman council"), table)
         self.assertEqual(table[0]["OLD_description"], "Uman council")
 
 
@@ -400,7 +401,7 @@ class TestCaseRowWithoutFile(unittest.TestCase):
         for addr, value in cells.items():
             ws[f"{addr}7"] = value
         table = []
-        add_case_page(False, False, ws["A7"], "A7", "A", None, ord("G"), "", "wiki", "9",
+        add_case_page(False, False, "5", "A7", "A", None, ord("G"), "", "wiki", "9",
                       "DACHKO/9/2/5", "case", "2", "ДАЧкО/9/2", f"{_WS}/wiki/Архів:ДАЧкО/9/2",
                       table, 7, f"{_WS}/w/index.php?title=Архів:ДАЧкО/9/2/5&{_RED}", None,
                       "ДАЧкО/9/2/5", True, ws, None)
@@ -410,7 +411,7 @@ class TestCaseRowWithoutFile(unittest.TestCase):
         page = self._row(D="V", F="C1", I="Gary")
         self.assertEqual(page["doc_links"], [f"{_WS}/wiki/Архів:ДАЧкО/9/2/5?{_RED}"])
         self.assertIn("no file link; curated values kept on a self-link record", page["import_message"])
-        self.assertEqual(page["OLD_process_code"], "C1")
+        self.assertEqual(page["docs_data"][0].get_field("OLD_process_code"), "C1")
         url, availability = doc_link_availability(page["doc_links"][0], page["url"], page["availability"])
         self.assertEqual((url, availability), (page["url"], "redlinked"))
 
@@ -458,12 +459,12 @@ class TestFilenameStoredAsDate(unittest.TestCase):
         ws["H22"] = datetime.datetime(2016, 1, 2)
         ws["H22"].number_format = "m-d-yy"
         table = []
-        add_case_page(False, False, ws["A22"], "A22", "A", None, ord("G"), "", "wiki", "1",
+        add_case_page(False, False, "16", "A22", "A", None, ord("G"), "", "wiki", "1",
                       "DACHKO/1/2/16", "case", "2", "ДАЧкО/1/2", f"{_WS}/wiki/Архів:ДАЧкО/1/2",
                       table, 22, f"{_WS}/wiki/Архів:ДАЧкО/1/2/16", None,
                       "ДАЧкО/1/2/16", True, ws, None)
         page = table[0]
-        self.assertEqual(page["filename"], "1-2-16")
+        self.assertEqual(page["docs_data"][0].get_field("filename"), "1-2-16")
         self.assertIn("filename in cell 'H22', sheet 'DACHKO 1-2' is stored as a date; read as '1-2-16'",
                       page["import_message"])
 
@@ -496,13 +497,13 @@ class TestFileOnlyCaseRow(unittest.TestCase):
         ws["F7"] = "C3"
         url, message = page_url_for_file_only_row("ДАКО/Р-5634/1/1010", self._FILE, "Document without a page")
         table = []
-        add_case_page(False, False, ws["A7"], "B7", "A", None, ord("G"), message, "wiki", "R-5634",
+        add_case_page(False, False, "1010", "B7", "A", None, ord("G"), message, "wiki", "R-5634",
                       "DAKO/R-5634/1/1010", "case", "1", "ДАКО/Р-5634/1", f"{_WS}/wiki/Архів:ДАКО/Р-5634/1",
                       table, 7, url, None, "ДАКО/Р-5634/1/1010", True, ws, None)
         page = table[0]
         self.assertEqual(page["url"], self._PAGE)
         self.assertEqual(page["doc_links"], [self._FILE])
-        self.assertEqual(page["OLD_process_code"], "C3")
+        self.assertEqual(page["docs_data"][0].get_field("OLD_process_code"), "C3")
 
 
 class TestNoLinkCaseRow(unittest.TestCase):
