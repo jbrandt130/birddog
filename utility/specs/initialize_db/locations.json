@@ -1,0 +1,38 @@
+{
+  "table": "Locations",
+  "fields": [
+    {"name": "location_id", "uidt": "SingleLineText", "display": true},
+    {"name": "modern_location_name", "uidt": "SingleLineText"},
+    {"name": "alternate_names", "uidt": "SingleLineText"},
+    {"name": "region", "uidt": "SingleLineText"},
+    {"name": "jewish_population", "uidt": "SingleLineText"},
+    {"name": "notes", "uidt": "SingleLineText"},
+    {"name": "latitude", "uidt": "Decimal", "meta": {"precision": 6, "separator": "none_period"}},
+    {"name": "longitude", "uidt": "Decimal", "meta": {"precision": 6, "separator": "none_period"}},
+    {"name": "c1900_town", "uidt": "SingleLineText"},
+    {"name": "c1900_district", "uidt": "SingleLineText"},
+    {"name": "c1900_province", "uidt": "SingleLineText"},
+    {"name": "c1900_country", "uidt": "SingleLineText"},
+    {"name": "c1930_town", "uidt": "SingleLineText"},
+    {"name": "c1930_district", "uidt": "SingleLineText"},
+    {"name": "c1930_province", "uidt": "SingleLineText"},
+    {"name": "c1930_country", "uidt": "SingleLineText"},
+    {"name": "c1950_town", "uidt": "SingleLineText"},
+    {"name": "c1950_district", "uidt": "SingleLineText"},
+    {"name": "c1950_province", "uidt": "SingleLineText"},
+    {"name": "c1950_country", "uidt": "SingleLineText"},
+    {"name": "c2000_town", "uidt": "SingleLineText"},
+    {"name": "c2000_district", "uidt": "SingleLineText"},
+    {"name": "c2000_province", "uidt": "SingleLineText"},
+    {"name": "c2000_country", "uidt": "SingleLineText"},
+    {
+      "name": "num_documents",
+      "uidt": "Rollup",
+      "link": "documents",
+      "field": "Id",
+      "function": "count",
+      "meta": {"precision": 0, "separator": "none_period"}
+    }
+  ],
+  "views": []
+}

@@ -1,0 +1,67 @@
+{
+  "table": "FTP Site",
+  "fields": [
+    {"name": "path", "uidt": "SingleLineText", "display": true},
+    {"name": "folder", "uidt": "SingleLineText"},
+    {"name": "suffix", "uidt": "SingleLineText"},
+    {
+      "name": "type",
+      "uidt": "SingleSelect",
+      "options": [{"title": "dir", "color": "#86D9FF"}, {"title": "file", "color": "#7DE6A3"}]
+    },
+    {"name": "size", "uidt": "Number", "meta": {"separator": "none_period"}},
+    {
+      "name": "mtime",
+      "uidt": "DateTime",
+      "meta": {"date_format": "YYYY-MM-DD", "time_format": "HH:mm", "is12hrFormat": false}
+    },
+    {"name": "depth", "uidt": "Number", "meta": {"separator": "none_period"}},
+    {"name": "filename", "uidt": "SingleLineText"},
+    {"name": "content_fp", "uidt": "SingleLineText"},
+    {"name": "match_checked", "uidt": "Checkbox", "default": false},
+    {
+      "name": "num_source_docs",
+      "uidt": "Rollup",
+      "link": "source_docs",
+      "field": "Id",
+      "function": "count",
+      "meta": {"precision": 0, "separator": "none_period"}
+    },
+    {
+      "name": "source_filename",
+      "uidt": "Lookup",
+      "link": "source_docs",
+      "field": "filename",
+      "meta": {"display_type": null, "display_column_meta": {"meta": {}, "custom": {}}}
+    }
+  ],
+  "views": [
+    {
+      "title": "BD:Directories",
+      "show_system_fields": true,
+      "filters": [{"field": "type", "op": "eq", "value": "dir", "logical_op": "and"}],
+      "sorts": [{"field": "CreatedAt", "direction": "asc"}],
+      "hidden": [
+        "folder",
+        "suffix",
+        "type",
+        "size",
+        "depth",
+        "filename",
+        "content_fp",
+        "match_checked",
+        "num_source_docs",
+        "source_docs"
+      ]
+    },
+    {
+      "title": "BD:Need Match Check",
+      "show_system_fields": false,
+      "filters": [
+        {"field": "suffix", "op": "eq", "value": "pdf", "logical_op": "and"},
+        {"field": "match_checked", "op": "notchecked", "logical_op": "and"}
+      ],
+      "hidden": ["folder", "suffix", "type", "depth", "filename"]
+    }
+  ]
+}
