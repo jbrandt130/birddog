@@ -574,6 +574,54 @@ class TestNoLinkCaseRow(unittest.TestCase):
         self.assertEqual(page["import_message"], "Document without a page")
 
 
+class TestDocumentPayload(unittest.TestCase):
+    """The Documents record written for a case row carries the row's curated
+    values; column G comments were dropped by f09102c and restored by 976b146."""
+
+    _FILE = f"{_WS}/wiki/Файл:ДАЧкО_9-2-5.pdf"
+    _PAGE = f"{_WS}/wiki/Архів:ДАЧкО/9/2/5"
+
+    def _payload(self, **cells):
+        from openpyxl import Workbook
+        from birddog.database_importer import document_payload
+        ws = Workbook().active
+        ws.title = "DACHKO 9-2"
+        ws["A7"] = 5.0
+        ws["B7"] = "Book of receipts"
+        ws["B7"].hyperlink = self._FILE
+        for addr, value in cells.items():
+            ws[f"{addr}7"] = value
+        table = []
+        add_case_page(False, False, "5", "A7", "A", None, ord("G"), "", "wiki", "9",
+                      "DACHKO/9/2/5", "case", "2", "ДАЧкО/9/2", f"{_WS}/wiki/Архів:ДАЧкО/9/2",
+                      table, 7, self._PAGE, None, "ДАЧкО/9/2/5", True, ws, None)
+        page = table[0]
+        self.assertEqual(len(page["docs_data"]), 1)
+        return page, document_payload(page["docs_data"][0], page, page["url"])
+
+    def test_curated_values_reach_the_document(self):
+        page, doc = self._payload(D=" v ", F="c1", G="[JB] Jewish names", H="DACHKO-9-2-5",
+                                  I="Gary", J=12, N="2026")
+        # a wikisource file link is stored under its commons url
+        self.assertEqual(doc["url"], "https://commons.wikimedia.org/wiki/File:ДАЧкО_9-2-5.pdf")
+        self.assertEqual(doc["wikisource_url"], self._FILE)
+        self.assertEqual(doc["comments"], "[JB] Jewish names")
+        self.assertEqual(doc["filename"], "DACHKO-9-2-5")
+        self.assertEqual(doc["processor"], "Gary")
+        self.assertEqual(doc["pages_processed"], 12)
+        self.assertEqual(doc["when_transcribed"], "2026")
+        self.assertEqual(doc["OLD_doc_type"], "V")
+        self.assertEqual(doc["OLD_process_code"], "C1")
+        self.assertEqual(doc["label"], page["label"])
+        self.assertEqual(doc["root_label"], page["root_label"])
+        self.assertEqual(doc["OLD_page_description"], "Book of receipts")
+
+    def test_blank_row_leaves_document_fields_empty(self):
+        _, doc = self._payload()
+        self.assertFalse(doc["comments"])
+        self.assertIsNone(doc["OLD_process_code"])
+
+
 class TestArchiveNameToCyrillic(unittest.TestCase):
     def test_daheo_p(self):
         from birddog.database_importer import archive_name_to_cyrillic

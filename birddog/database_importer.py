@@ -2476,6 +2476,43 @@ def process_worksheets(worksheets, wiki_spreadsheet: bool, archive_name: str,
     return page_table
 
 
+def document_payload(doc_data: DocumentDescription, page_data: dict, page_url: str) -> dict[str, Any]:
+    """The Documents record for one document of an imported page: the page's
+    shared fields (DOC_AND_PAGE_FIELDS), then the document's own curated values
+    (DOC_ATTRIBUTES, comments included), the codes upper-cased and carried over
+    to the new doc_type / process_code."""
+    doc_url, doc_availability = doc_link_availability(
+        doc_data.get_field("doc_url"), page_url, page_data.get("availability"))
+    # quote for document titles that contain protected characters such as "?"
+    quoted_record = form_document_record(doc_url)
+
+    # OLD_page_description keeps the spreadsheet description: page_description
+    # is overwritten from the wiki by the updater's page lookups.
+    doc_payload: dict[str, Any] = {
+        "page_description": page_data["description"],
+        "OLD_page_description": page_data.get("OLD_description") or page_data["description"],
+    }
+
+    for joint_field in DOC_AND_PAGE_FIELDS:
+        if joint_field in page_data:
+            doc_payload[joint_field] = page_data[joint_field]
+    if doc_availability is not None:
+        doc_payload["availability"] = doc_availability
+    doc_payload.update(quoted_record)
+
+    for k in DOC_ATTRIBUTES:
+        doc_payload[k] = doc_data.get_field(k)
+
+    for doc_field in DOC_ONLY_FIELDS_ALL_CAPS:
+        if doc_field in doc_payload and doc_payload[doc_field] is not None:
+            # a blank cell is no code, not "" (an invalid select value)
+            doc_payload[doc_field] = doc_payload[doc_field].strip().upper() or None
+
+    # carry the legacy codes over to the new doc_type / process_code
+    doc_payload.update(new_codes_from_old(doc_payload))
+    return doc_payload
+
+
 def import_spreadsheet(sw_filepath, actually_write=True):
     db = Database()
     workbook = load_workbook(sw_filepath, data_only=True)
@@ -2670,38 +2707,8 @@ def import_spreadsheet(sw_filepath, actually_write=True):
                 raise TypeError("doc_links must be str or list")
 
             for doc_data in docs_data:
-                doc_url = doc_data.get_field("doc_url")
-                doc_url, doc_availability = doc_link_availability(
-                    doc_url, page_url, output_data_set.get("availability"))
-                # quote for document titles that contain protected characters such as "?"
-                quoted_record = form_document_record(doc_url)
-
-                # OLD_page_description keeps the spreadsheet description: page_description
-                # is overwritten from the wiki by the updater's page lookups.
-                doc_payload: dict[str, Any] = {
-                    "page_description": output_data_set["description"],
-                    "OLD_page_description": output_data_set.get("OLD_description") or output_data_set["description"],
-                }
-
-                for joint_field in DOC_AND_PAGE_FIELDS:
-                    if joint_field in output_data_set:
-                        doc_payload[joint_field] = output_data_set[joint_field]
-                if doc_availability is not None:
-                    doc_payload["availability"] = doc_availability
-                doc_payload.update(quoted_record)
-
-                for k in DOC_ATTRIBUTES:
-                    doc_payload[k] = doc_data.get_field(k)
-
-                for doc_field in DOC_ONLY_FIELDS_ALL_CAPS:
-                    if doc_field in doc_payload and doc_payload[doc_field] is not None:
-                        # a blank cell is no code, not "" (an invalid select value)
-                        doc_payload[doc_field] = doc_payload[doc_field].strip().upper() or None
-
-                # carry the legacy codes over to the new doc_type / process_code
-                doc_payload.update(new_codes_from_old(doc_payload))
-
-                link = quoted_record["url"]
+                doc_payload = document_payload(doc_data, output_data_set, page_url)
+                link = doc_payload["url"]
                 prior_payload = output_docs.get(link)
                 if prior_payload:
                     # Several links can collapse onto one document (e.g. a wikisource
