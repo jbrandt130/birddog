@@ -1,0 +1,433 @@
+{
+  "table": "Documents",
+  "fields": [
+    {"name": "title", "uidt": "SingleLineText", "display": true},
+    {"name": "url", "uidt": "URL"},
+    {"name": "processor", "uidt": "SingleLineText"},
+    {"name": "pages_processed", "uidt": "Number"},
+    {
+      "name": "OLD_doc_type",
+      "uidt": "MultiSelect",
+      "options": [
+        {"title": "O", "color": "#cfdffe"},
+        {"title": "L", "color": "#d0f1fd"},
+        {"title": "C", "color": "#c2f5e8"},
+        {"title": "V", "color": "#ffdaf6"},
+        {"title": "M", "color": "#ffdce5"},
+        {"title": "P", "color": "#fee2d5"}
+      ]
+    },
+    {
+      "name": "OLD_content_code",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "U", "color": "#cfdffe"},
+        {"title": "J", "color": "#d0f1fd"},
+        {"title": "N", "color": "#c2f5e8"},
+        {"title": "M", "color": "#ffdaf6"},
+        {"title": "L", "color": "#ffdce5"}
+      ]
+    },
+    {
+      "name": "OLD_process_code",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "C1", "color": "#c2f5e8"},
+        {"title": "C2", "color": "#d0f1fd"},
+        {"title": "C3", "color": "#cfdffe"},
+        {"title": "DP", "color": "#ffeab6"},
+        {"title": "FX", "color": "#d1f7c4"},
+        {"title": "NO", "color": "#ffdaf6"},
+        {"title": "P1", "color": "#ffdce5"},
+        {"title": "P2", "color": "#fee2d5"},
+        {"title": "E", "color": "#FF0505FF"}
+      ]
+    },
+    {"name": "comments", "uidt": "LongText"},
+    {"name": "timestamp", "uidt": "DateTime"},
+    {"name": "byte_size", "uidt": "Number"},
+    {"name": "mimetype", "uidt": "SingleLineText"},
+    {"name": "mediatype", "uidt": "SingleLineText"},
+    {"name": "width", "uidt": "Number"},
+    {"name": "height", "uidt": "Number"},
+    {"name": "page_count", "uidt": "Number"},
+    {"name": "sha1_hash", "uidt": "SingleLineText"},
+    {"name": "description_url", "uidt": "URL"},
+    {"name": "thumb_width", "uidt": "Number"},
+    {"name": "thumb_height", "uidt": "Number"},
+    {"name": "thumb_url", "uidt": "URL"},
+    {
+      "name": "availability",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "linked", "color": "#36BFFF"},
+        {"title": "unlinked", "color": "#D5D5D9"},
+        {"title": "redlinked", "color": "#FF6E65"},
+        {"title": "error", "color": "#FA8231"}
+      ]
+    },
+    {"name": "import_message", "uidt": "SingleLineText"},
+    {"name": "description", "uidt": "LongText"},
+    {"name": "native_description", "uidt": "LongText"},
+    {"name": "last_imported", "uidt": "DateTime"},
+    {"name": "last_birddog_update", "uidt": "DateTime"},
+    {"name": "when_transcribed", "uidt": "SingleLineText"},
+    {"name": "label", "uidt": "SingleLineText"},
+    {"name": "root_label", "uidt": "SingleLineText"},
+    {"name": "seq_label", "uidt": "SingleLineText"},
+    {
+      "name": "level",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "archive", "color": "#cfdffe"},
+        {"title": "fond", "color": "#d0f1fd"},
+        {"title": "opus", "color": "#c2f5e8"},
+        {"title": "case", "color": "#ffdaf6"},
+        {"title": "volume", "color": "#ffdce5"}
+      ]
+    },
+    {"name": "page_native_description", "uidt": "LongText"},
+    {"name": "page_description", "uidt": "LongText"},
+    {
+      "name": "lookup_status",
+      "uidt": "SingleSelect",
+      "options": [{"title": "valid", "color": "#52DE84"}, {"title": "invalid", "color": "#FF6E65"}]
+    },
+    {"name": "years", "uidt": "SingleLineText"},
+    {
+      "name": "num_owners",
+      "uidt": "Rollup",
+      "link": "owning_pages",
+      "field": "Id",
+      "function": "count",
+      "meta": {"precision": 0, "separator": "none_period"}
+    },
+    {"name": "filename", "uidt": "SingleLineText"},
+    {"name": "domain", "uidt": "SingleLineText"},
+    {
+      "name": "dupes_checked",
+      "uidt": "Checkbox",
+      "default": false,
+      "meta": {
+        "iconIdx": 1,
+        "icon": {"checked": "mdi-check-circle-outline", "unchecked": "mdi-checkbox-blank-circle-outline"},
+        "color": "#777"
+      }
+    },
+    {"name": "duplicates", "uidt": "Links", "related": "Documents", "reverse": "duplicate_of"},
+    {"name": "ftp_items", "uidt": "Links", "related": "FTP Site", "reverse": "source_docs"},
+    {"name": "content_fp", "uidt": "SingleLineText"},
+    {
+      "name": "reference_date",
+      "uidt": "DateTime",
+      "meta": {"date_format": "YYYY-MM-DD", "time_format": "HH:mm", "is12hrFormat": false}
+    },
+    {
+      "name": "num_duplicates",
+      "uidt": "Rollup",
+      "link": "duplicates",
+      "field": "Id",
+      "function": "count",
+      "meta": {"precision": 0, "separator": "none_period"}
+    },
+    {
+      "name": "is_duplicate",
+      "uidt": "Rollup",
+      "link": "duplicate_of",
+      "field": "Id",
+      "function": "count",
+      "meta": {"precision": 0, "separator": "none_period"}
+    },
+    {
+      "name": "language",
+      "uidt": "MultiSelect",
+      "options": [
+        {"title": "Czech", "color": "#cfdffe"},
+        {"title": "English", "color": "#d0f1fd"},
+        {"title": "French", "color": "#c2f5e8"},
+        {"title": "German", "color": "#ffdaf6"},
+        {"title": "Hebrew", "color": "#ffdce5"},
+        {"title": "Hungarian", "color": "#fee2d5"},
+        {"title": "Polish", "color": "#ffeab6"},
+        {"title": "Romanian", "color": "#d1f7c4"},
+        {"title": "Russian", "color": "#ede2fe"},
+        {"title": "Slovak", "color": "#eeeeee"},
+        {"title": "Yiddish", "color": "#cfdffe"},
+        {"title": "Latin", "color": "#d0f1fd"},
+        {"title": "Ukrainian", "color": "#c2f5e8"}
+      ]
+    },
+    {
+      "name": "num_ftp_items",
+      "uidt": "Rollup",
+      "link": "ftp_items",
+      "field": "Id",
+      "function": "count",
+      "meta": {"precision": 0, "separator": "none_period"}
+    },
+    {"name": "locations", "uidt": "Links", "related": "Locations", "reverse": "documents"},
+    {
+      "name": "num_locations",
+      "uidt": "Rollup",
+      "link": "locations",
+      "field": "Id",
+      "function": "count",
+      "meta": {"precision": 0, "separator": "none_period"}
+    },
+    {"name": "wikisource_url", "uidt": "URL"},
+    {
+      "name": "location_status",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "pending", "color": "#FFDAF6"},
+        {"title": "found", "color": "#52DE84"},
+        {"title": "none", "color": "#CFDFFF"},
+        {"title": "failed", "color": "#FF6E65"}
+      ],
+      "description": "Automatic location inference state for this document"
+    },
+    {
+      "name": "doc_type",
+      "uidt": "MultiSelect",
+      "options": [
+        {"title": "Vitals", "color": "#cfdffe"},
+        {"title": "Residence & Identity", "color": "#d0f1fd"},
+        {"title": "Persecution", "color": "#c2f5e8"},
+        {"title": "Military", "color": "#ffdaf6"},
+        {"title": "Taxes & Voting", "color": "#ffdce5"},
+        {"title": "Legal & Land", "color": "#fee2d5"},
+        {"title": "Police", "color": "#ffeab6"},
+        {"title": "Education", "color": "#d1f7c4"},
+        {"title": "Organizations", "color": "#ede2fe"},
+        {"title": "Indexes", "color": "#eeeeee"},
+        {"title": "Bibliographical", "color": "#cfdffe"},
+        {"title": "Other", "color": "#d0f1fd"}
+      ]
+    },
+    {
+      "name": "doc_structure",
+      "uidt": "MultiSelect",
+      "options": [{"title": "Template", "color": "#cfdffe"}, {"title": "Narrative", "color": "#d0f1fd"}]
+    },
+    {
+      "name": "doc_scope",
+      "uidt": "MultiSelect",
+      "options": [{"title": "Individual", "color": "#cfdffe"}, {"title": "Group", "color": "#d0f1fd"}]
+    },
+    {
+      "name": "process_code",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "new", "color": "#cfdffe"},
+        {"title": "duplicate", "color": "#d0f1fd"},
+        {"title": "check", "color": "#c2f5e8"},
+        {"title": "review", "color": "#ffdaf6"},
+        {"title": "escalate", "color": "#ffdce5"},
+        {"title": "reject", "color": "#ffeab6"},
+        {"title": "defer", "color": "#d1f7c4"},
+        {"title": "save", "color": "#ede2fe"},
+        {"title": "postpone", "color": "#ede2fe"}
+      ]
+    },
+    {"name": "anomaly", "uidt": "Checkbox", "default": false},
+    {"name": "anomaly_comment", "uidt": "SingleLineText"},
+    {"name": "OLD_page_description", "uidt": "LongText"},
+    {
+      "name": "index_process_type",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "internally_indexed", "color": "#d0f1fd"},
+        {"title": "externally_indexed", "color": "#c2f5e8"},
+        {"title": "not_indexed", "color": "#ffdaf6"}
+      ]
+    },
+    {
+      "name": "save_status",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "pending", "color": "#cfdffe"},
+        {"title": "scheduled", "color": "#d0f1fd"},
+        {"title": "error", "color": "#c2f5e8"},
+        {"title": "collision", "color": "#ffdaf6"},
+        {"title": "complete", "color": "#ffdce5"}
+      ]
+    }
+  ],
+  "views": [
+    {
+      "title": "BD:WDT",
+      "show_system_fields": false,
+      "filters": [{"field": "CreatedAt", "op": "gte", "sub_op": "yesterday", "logical_op": "and"}]
+    },
+    {
+      "title": "BD:Untranslated",
+      "show_system_fields": false,
+      "filters": [
+        {"field": "description", "op": "blank", "logical_op": "and"},
+        {"field": "native_description", "op": "notblank", "logical_op": "and"}
+      ]
+    },
+    {
+      "title": "BD:Missing Metadata",
+      "show_system_fields": true,
+      "filters": [
+        {"field": "sha1_hash", "op": "blank", "logical_op": "and"},
+        {"field": "availability", "op": "nanyof", "value": "unlinked,redlinked,error", "logical_op": "and"},
+        {"field": "domain", "op": "eq", "value": "commons.wikimedia.org", "logical_op": "and"}
+      ],
+      "sorts": [{"field": "UpdatedAt", "direction": "asc"}],
+      "hidden": [
+        "processor",
+        "pages_processed",
+        "OLD_doc_type",
+        "OLD_content_code",
+        "OLD_process_code",
+        "comments",
+        "thumb_width",
+        "thumb_height",
+        "thumb_url",
+        "last_imported",
+        "when_transcribed"
+      ],
+      "widths": {"title": "272px", "url": "357px", "availability": "115px"}
+    },
+    {
+      "title": "BD:Need Page Lookups",
+      "show_system_fields": false,
+      "filters": [
+        {"field": "lookup_status", "op": "neq", "value": "valid", "logical_op": "and"},
+        {"field": "num_owners", "op": "gt", "value": "0", "logical_op": "and"}
+      ],
+      "hidden": [
+        "processor",
+        "pages_processed",
+        "OLD_doc_type",
+        "OLD_content_code",
+        "OLD_process_code",
+        "comments",
+        "timestamp",
+        "byte_size",
+        "mimetype",
+        "mediatype",
+        "width",
+        "height",
+        "page_count",
+        "sha1_hash",
+        "description_url",
+        "thumb_width",
+        "thumb_height",
+        "thumb_url",
+        "availability",
+        "import_message",
+        "description",
+        "native_description",
+        "last_imported",
+        "last_birddog_update",
+        "when_transcribed"
+      ]
+    },
+    {
+      "title": "BD:Need Dupe Check",
+      "show_system_fields": false,
+      "filters": [
+        {"field": "sha1_hash", "op": "notblank", "logical_op": "and"},
+        {"field": "dupes_checked", "op": "notchecked", "logical_op": "and"}
+      ],
+      "hidden": [
+        "processor",
+        "pages_processed",
+        "OLD_doc_type",
+        "OLD_content_code",
+        "OLD_process_code",
+        "comments",
+        "timestamp",
+        "byte_size",
+        "mimetype",
+        "mediatype",
+        "width",
+        "height",
+        "page_count",
+        "description_url",
+        "thumb_width",
+        "thumb_height",
+        "thumb_url",
+        "availability",
+        "import_message",
+        "description",
+        "native_description",
+        "last_imported",
+        "last_birddog_update",
+        "when_transcribed",
+        "root_label",
+        "seq_label",
+        "level",
+        "page_native_description",
+        "page_description",
+        "lookup_status",
+        "years",
+        "num_owners",
+        "filename",
+        "domain",
+        "owning_pages"
+      ]
+    },
+    {
+      "title": "BD:Need Locations",
+      "show_system_fields": true,
+      "filters": [
+        {"field": "location_status", "op": "nanyof", "value": "found,none,failed", "logical_op": "and"},
+        {"field": "lookup_status", "op": "eq", "value": "valid", "logical_op": "and"},
+        {"field": "process_code", "op": "anyof", "value": "new,check", "logical_op": "and"}
+      ],
+      "sorts": [{"field": "CreatedAt", "direction": "asc"}],
+      "hidden": [
+        "processor",
+        "pages_processed",
+        "OLD_doc_type",
+        "OLD_content_code",
+        "OLD_process_code",
+        "comments",
+        "timestamp",
+        "byte_size",
+        "mimetype",
+        "mediatype",
+        "width",
+        "height",
+        "page_count",
+        "sha1_hash",
+        "description_url",
+        "thumb_width",
+        "thumb_height",
+        "thumb_url",
+        "availability",
+        "import_message",
+        "description",
+        "native_description",
+        "last_imported",
+        "last_birddog_update",
+        "when_transcribed",
+        "root_label",
+        "seq_label",
+        "level",
+        "lookup_status",
+        "years",
+        "num_owners",
+        "filename",
+        "domain",
+        "dupes_checked",
+        "duplicates",
+        "ftp_items",
+        "content_fp",
+        "reference_date",
+        "num_duplicates",
+        "is_duplicate",
+        "language",
+        "num_ftp_items",
+        "wikisource_url",
+        "owning_pages",
+        "duplicate_of"
+      ],
+      "widths": {"title": "250px"}
+    }
+  ]
+}

@@ -1,6 +1,3 @@
-# (c) 2025 Jonathan Brandt
-# Licensed under the MIT License. See LICENSE file in the project root.
-
 """
 Utility functions for Bird Dog
 """
@@ -109,7 +106,7 @@ def now(universal=False):
     return result.strftime('%Y,%m,%d,%H:%M')
 
 def format_date(message):
-    """Convert Ukranian date string such as "19:15, 20 травня 2023" to standard form.
+    """Convert Ukrainian date string such as "19:15, 20 травня 2023" to standard form.
     Standard form is "YYYY,MM,DD,HH:mm"
     """
     message = message.replace(',', '').split(' ')

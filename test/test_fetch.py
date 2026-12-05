@@ -519,6 +519,76 @@ class TestAdaptiveThrottle(unittest.TestCase):
         self.assertEqual(len(self.sleep_calls), 1)
         self.assertAlmostEqual(self.sleep_calls[0], 0.5, places=3)  # 1 token / 2.0 rps
 
+    def _budget_throttle(self, interactive_in_flight=0):
+        profile = reqmod.HostProfile(
+            initial_rps=1000.0, min_rps=0.1, max_rps=1000.0, bucket_capacity=1000.0,
+            ai_step=0.0, increase_every_s=999999.0, md_429=0.5, md_transient=0.9,
+            transient_cooldown_s=(0.0, 0.0),
+            burst_error_window_s=30.0, burst_error_threshold=3,
+            burst_md=0.7, burst_cooldown_s=(0.0, 0.0),
+            max_in_flight=1,
+            target_rps=2.0, target_capacity=1.0,
+            interactive_in_flight=interactive_in_flight,
+        )
+        th = reqmod.AdaptiveThrottle(
+            profiles={"example.com:api": profile}, default_profile=profile,
+            resolver=reqmod.HostKeyResolver(), logger=self.logger, sleep_jitter=0.0)
+        st = th._get_state("example.com:api")
+        st.budget_last_ts = self.t
+        st.last_ts = self.t
+        return th, st
+
+    def test_interactive_skips_spent_budget_but_counts_against_it(self):
+        th, st = self._budget_throttle()
+        with th.acquire("https://example.com/x"):
+            pass
+        self.assertEqual(st.budget_tokens, 0.0)
+        with reqmod.interactive_requests():
+            with th.acquire("https://example.com/x"):
+                pass
+            with th.acquire("https://example.com/x"):
+                pass
+        self.assertEqual(self.sleep_calls, [])
+        self.assertAlmostEqual(st.budget_tokens, -2.0)
+        # background work waits for the budget to come back above 1
+        with th.acquire("https://example.com/x"):
+            pass
+        self.assertAlmostEqual(sum(self.sleep_calls), 1.5, places=3)
+
+    def test_interactive_uses_its_own_slots(self):
+        th, st = self._budget_throttle(interactive_in_flight=1)
+        held = th.acquire("https://example.com/x")       # background holds the only slot
+        self.assertEqual(st.sem._value, 0)
+        with reqmod.interactive_requests():
+            lease = th.acquire("https://example.com/x")  # not blocked by it
+            self.assertEqual(st.interactive_sem._value, 0)
+            lease.release()
+        self.assertEqual(st.interactive_sem._value, 1)
+        held.release()
+        self.assertEqual(st.sem._value, 1)
+
+    def test_interactive_shares_slots_when_none_reserved(self):
+        th, st = self._budget_throttle()
+        self.assertIsNone(st.interactive_sem)
+        with reqmod.interactive_requests():
+            with th.acquire("https://example.com/x"):
+                self.assertEqual(st.sem._value, 0)
+        self.assertEqual(st.sem._value, 1)
+
+    def test_interactive_flag_is_per_thread(self):
+        seen = []
+        with reqmod.interactive_requests():
+            self.assertTrue(reqmod.is_interactive())
+            t = threading.Thread(target=lambda: seen.append(reqmod.is_interactive()))
+            t.start(); t.join()
+        self.assertEqual(seen, [False])
+        self.assertFalse(reqmod.is_interactive())
+
+    def test_nocodb_cloud_reserves_interactive_slots(self):
+        self.assertGreater(reqmod.THROTTLE._get_profile("nocodb.cloud:api").interactive_in_flight, 0)
+        # Wikimedia's concurrency cap is the vendor's: no extra slots
+        self.assertEqual(reqmod.THROTTLE._get_profile("wikimedia:api").interactive_in_flight, 0)
+
     def test_budget_bucket_disabled_when_target_rps_unset(self):
         hk = "example.com:api"
         st = self.th._get_state(hk)

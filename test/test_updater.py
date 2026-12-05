@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from birddog.abstract_database import InvalidRecordId
 from birddog.task import TaskManager
+from birddog.wiki import db_excluded, page_url_from_title
 from birddog.database_updater import (
     DatabaseUpdater,
     DatabaseUpdateManager,
@@ -25,10 +26,15 @@ from birddog.database_updater import (
     _owning_page_ids,
     _page_urls_from_titles,
     _replace_links,
+    _kept_doc_kind,
+    _self_link_copy,
     _sniff_suffix,
     _source_from_url,
     _verify_page_link_existence,
+    _form_simple_page_record,
+    bibliographical_lookup_fields,
     form_document_record,
+    is_bibliographical_placement,
     get_child_titles,
     normalize_url,
     scan_child_titles_by_id,
@@ -64,6 +70,8 @@ class FakeDB:
         self.create_calls = []
         self.delete_calls = []
         self.write_calls = []
+        self.update_calls = []
+        self.deleted_keys = set()   # keys update() treats as having no record
         self.get_links_calls = []
         self._next_id = 0
 
@@ -95,6 +103,23 @@ class FakeDB:
             rid = rec.get("Id") or f"new{self._next_id}"
             self.records.setdefault(table_name, {})[rid] = dict(rec)
             ids.append(rid)
+        return ids[0] if singleton else ids
+
+    def update(self, table_name, records):
+        # update-only: a key in deleted_keys has no record and is skipped
+        self.update_calls.append((table_name, records))
+        singleton = isinstance(records, dict)
+        if singleton:
+            records = [records]
+        key_field = "url" if table_name == "Documents" else self.key_field_name(table_name)
+        ids = []
+        for rec in records:
+            key = rec.get(key_field)
+            if key in self.deleted_keys:
+                ids.append(None)
+                continue
+            self._next_id += 1
+            ids.append(self.lookup_map.get(table_name, {}).get(key) or f"upd{self._next_id}")
         return ids[0] if singleton else ids
 
     def scan(self, table_name, limit=100, cursor=None, where=None,
@@ -331,6 +356,15 @@ class TestFormDocumentRecord(unittest.TestCase):
         self.assertEqual(rec["url"], "https://commons.wikimedia.org/wiki/File:Чи_так%3F).pdf")
         self.assertEqual(rec["wikisource_url"], "https://uk.wikisource.org/wiki/Файл:Чи_так%3F).pdf")
 
+    def test_semicolon_in_file_name_is_kept(self):
+        # urlparse would take everything after ";" as path parameters and cut
+        # the title there (ДАЧкО 18-1-288)
+        name = "ДАЧкО_18-1-288_Статистические_ведомости;_удостоверения..._(1904).pdf"
+        rec = form_document_record(f"https://uk.wikisource.org/wiki/Файл:{name}")
+        self.assertEqual(rec["title"], f"File:{name}")
+        self.assertEqual(rec["url"], f"https://commons.wikimedia.org/wiki/File:{name}")
+        self.assertEqual(rec["wikisource_url"], f"https://uk.wikisource.org/wiki/Файл:{name}")
+
     def test_all_link_forms_give_the_same_record_url(self):
         urls = {
             form_document_record(u)["url"]
@@ -407,6 +441,118 @@ class TestAllowedDocLink(unittest.TestCase):
 
     def test_normal_link_allowed(self):
         self.assertTrue(_allowed_doc_link("https://example.org/thing.pdf"))
+
+    def test_openstreetmap_link_rejected(self):
+        self.assertFalse(_allowed_doc_link("https://www.openstreetmap.org/?mlat=46.4825&mlon=30.7233"))
+
+    def test_state_archive_site_pages_rejected(self):
+        self.assertFalse(_allowed_doc_link("https://ck.archives.gov.ua/"))
+        self.assertFalse(_allowed_doc_link("https://ck.archives.gov.ua/?type=static&p=ocyfrovani_opysy_fondiv"))
+        self.assertFalse(_allowed_doc_link("https://archives.gov.ua/fondy"))
+
+    def test_state_archive_site_files_allowed(self):
+        self.assertTrue(_allowed_doc_link("https://ck.archives.gov.ua/files/2019-11-28-3085.pdf"))
+        self.assertTrue(_allowed_doc_link("https://dn.archives.gov.ua/fondy/reestr_do_1917.pdf"))
+        # a lookalike host is not the archives' domain
+        self.assertTrue(_allowed_doc_link("https://notarchives.gov.ua/page"))
+
+
+class TestBibliographicalPlacement(unittest.TestCase):
+    INVENTORY = "https://commons.wikimedia.org/wiki/File:ДАОО_фонд_18_опис_2.pdf"
+
+    @staticmethod
+    def page(level, root_label="DAOO"):
+        return {"level": level, "root_label": root_label}
+
+    def test_file_on_opus_or_fond_pages_only(self):
+        for levels in (["opus"], ["fond"], ["fond", "opus"]):
+            pages = [self.page(lv) for lv in levels]
+            self.assertTrue(is_bibliographical_placement(self.INVENTORY, pages), levels)
+
+    def test_any_case_owner_disqualifies(self):
+        self.assertFalse(is_bibliographical_placement(
+            self.INVENTORY, [self.page("opus"), self.page("case")]))
+        self.assertFalse(is_bibliographical_placement(self.INVENTORY, [self.page("case")]))
+
+    def test_archive_page_or_no_owner_disqualifies(self):
+        self.assertFalse(is_bibliographical_placement(self.INVENTORY, [self.page("archive")]))
+        self.assertFalse(is_bibliographical_placement(self.INVENTORY, []))
+
+    def test_aggregator_owner_disqualifies(self):
+        # aggregator pages (e.g. Heo) sit at fond depth but link real case files
+        self.assertFalse(is_bibliographical_placement(
+            self.INVENTORY, [self.page("fond", root_label="Heo")]))
+
+    def test_external_document_file_counts(self):
+        url = "https://archive.od.gov.ua/wp-content/old-files/EL_ARH/F/0037_11_DAOO.djvu"
+        self.assertTrue(is_bibliographical_placement(url, [self.page("opus")]))
+
+    def test_web_pages_and_self_links_do_not_count(self):
+        for url in ("https://archive.od.gov.ua/",
+                    "https://archive.od.gov.ua/main/arhiv/metryka-fond-37/",
+                    "https://commons.wikimedia.org/w/index.php?title=X",
+                    "https://uk.wikisource.org/wiki/Архів:ДАОО/37"):
+            self.assertFalse(is_bibliographical_placement(url, [self.page("opus")]), url)
+
+
+class TestBibliographicalLookupFields(unittest.TestCase):
+    INVENTORY = "https://commons.wikimedia.org/wiki/File:ДАОО_фонд_18_опис_2.pdf"
+    OPUS = [{"level": "opus", "root_label": "DAOO"}]
+
+    def test_new_or_blank_doc_is_marked(self):
+        for code in (None, "", "new"):
+            fields = bibliographical_lookup_fields(
+                {"url": self.INVENTORY, "process_code": code}, self.OPUS)
+            self.assertEqual(fields, {"doc_type": ["Bibliographical"], "process_code": "reject"}, code)
+
+    def test_pending_location_is_cleared(self):
+        fields = bibliographical_lookup_fields(
+            {"url": self.INVENTORY, "process_code": "new", "location_status": "pending"}, self.OPUS)
+        self.assertIn("location_status", fields)
+        self.assertIsNone(fields["location_status"])
+
+    def test_finished_location_is_kept(self):
+        fields = bibliographical_lookup_fields(
+            {"url": self.INVENTORY, "location_status": "found"}, self.OPUS)
+        self.assertNotIn("location_status", fields)
+
+    def test_curated_codes_are_left_alone(self):
+        for doc in ({"process_code": "check"}, {"process_code": "reject"},
+                    {"doc_type": ["Vitals"]}, {"OLD_process_code": "P1"}, {"OLD_doc_type": "V"}):
+            self.assertEqual(bibliographical_lookup_fields({"url": self.INVENTORY, **doc}, self.OPUS),
+                             {}, doc)
+
+    def test_case_owner_leaves_doc_alone(self):
+        pages = self.OPUS + [{"level": "case", "root_label": "DAOO"}]
+        self.assertEqual(bibliographical_lookup_fields({"url": self.INVENTORY}, pages), {})
+
+
+class TestRefreshDocLookupsBibliographical(unittest.TestCase):
+    INVENTORY = "https://commons.wikimedia.org/wiki/File:ДАОО_фонд_18_опис_2.pdf"
+    CASE_FILE = "https://commons.wikimedia.org/wiki/File:ДАОО_39-3-1.pdf"
+
+    def test_finding_aid_marked_and_case_file_not(self):
+        db = FakeDB()
+        db.scan_pages_by_view[("Documents", "BD:Need Page Lookups")] = [([
+            {"Id": "d1", "url": self.INVENTORY, "owning_pages": ["p1"],
+             "process_code": "new", "location_status": "pending"},
+            {"Id": "d2", "url": self.CASE_FILE, "owning_pages": ["p2"],
+             "process_code": "new", "location_status": "pending"},
+        ], False)]
+        db.records["Pages"] = {
+            "p1": {"Id": "p1", "level": "opus", "label": "DAOO/18/2", "root_label": "DAOO"},
+            "p2": {"Id": "p2", "level": "case", "label": "DAOO/39/3/1", "root_label": "DAOO"},
+        }
+        make_updater(db).refresh_doc_lookups()
+
+        _, updates = db.update_calls[-1]
+        by_url = {u["url"]: u for u in updates}
+        self.assertEqual(by_url[self.INVENTORY]["process_code"], "reject")
+        self.assertEqual(by_url[self.INVENTORY]["doc_type"], ["Bibliographical"])
+        self.assertIsNone(by_url[self.INVENTORY]["location_status"])
+        self.assertEqual(by_url[self.INVENTORY]["lookup_status"], "valid")
+        self.assertNotIn("process_code", by_url[self.CASE_FILE])
+        self.assertNotIn("location_status", by_url[self.CASE_FILE])
 
 
 class TestIsCategoryLink(unittest.TestCase):
@@ -651,7 +797,7 @@ class TestHasProcessingState(unittest.TestCase):
         self.assertFalse(_has_processing_state({"url": "https://x", "owning_pages": []}))
 
     def test_blank_string_and_zero_are_not_state(self):
-        rec = {"comments": "", "pages_processed": 0, "doc_type": None}
+        rec = {"comments": "", "pages_processed": 0, "OLD_doc_type": None}
         self.assertFalse(_has_processing_state(rec))
 
     def test_any_populated_field_counts(self):
@@ -911,7 +1057,7 @@ class TestSelectOwningPage(unittest.TestCase):
     describes the same page instead of being reduced independently per field.
 
     Precedence: archive priority (a "primary" archive beats a cross-cutting
-    aggregator like TOWNS) -> deepest/most specific label within that archive
+    aggregator like Inventarium) -> deepest/most specific label within that archive
     -> numerically-aware ("631/2" before "631/10") ordering among remaining ties.
     """
 
@@ -931,16 +1077,16 @@ class TestSelectOwningPage(unittest.TestCase):
 
     def test_prefers_primary_archive_over_aggregator(self):
         page_map = {
-            "p_towns": {
-                "label": "TOWNS/Kyyivska_huberniya", "root_label": "TOWNS",
-                "seq_label": "TOWNS/Kyyivska_huberniya",
+            "p_inventarium": {
+                "label": "Inventarium/Kyyivska_huberniya", "root_label": "Inventarium",
+                "seq_label": "Inventarium/Kyyivska_huberniya",
             },
             "p_dako": {
                 "label": "DAKO/1/325", "root_label": "DAKO",
                 "seq_label": "DAKO/00000001/00000325",
             },
         }
-        result = self.updater._select_owning_page(["p_towns", "p_dako"], page_map)
+        result = self.updater._select_owning_page(["p_inventarium", "p_dako"], page_map)
         self.assertEqual(result, page_map["p_dako"])
 
     def test_prefers_deeper_label_within_same_archive(self):
@@ -988,7 +1134,8 @@ class TestUpdateDocRecordsFromRecords(unittest.TestCase):
 
     def test_unchanged_doc_is_not_written(self):
         self.db.lookup_map["Documents"] = {"https://x/1": "d1"}
-        self.db.records["Documents"] = {"d1": {"Id": "d1", "url": "https://x/1", "title": "1"}}
+        self.db.records["Documents"] = {"d1": {"Id": "d1", "url": "https://x/1", "title": "1",
+                                               "process_code": "check"}}
         doc_records = {"https://x/1": {"url": "https://x/1", "title": "1"}}
 
         changed = self.updater._update_doc_records_from_records(doc_records, update_doc_metadata=False)
@@ -1068,6 +1215,134 @@ class TestUpdateDocRecordsFromRecords(unittest.TestCase):
         self.assertNotIn("location_status", written[0])
 
 
+    # --- process_code workflow state ---
+
+    def _write_existing(self, **fields):
+        self.db.lookup_map["Documents"] = {"https://x/1": "d1"}
+        self.db.records["Documents"] = {"d1": {"Id": "d1", "url": "https://x/1", "title": "1", **fields}}
+        doc_records = {"https://x/1": {"url": "https://x/1", "title": "1"}}
+        self.updater._update_doc_records_from_records(doc_records, update_doc_metadata=False)
+        return self.db.write_calls
+
+    def test_new_doc_gets_process_code_new(self):
+        doc_records = {"https://x/1": {"url": "https://x/1", "title": "1"}}
+        self.updater._update_doc_records_from_records(doc_records, update_doc_metadata=False)
+        _, written = self.db.write_calls[0]
+        self.assertEqual(written[0]["process_code"], "new")
+
+    def test_blank_unimported_doc_is_marked_new_even_if_unchanged(self):
+        calls = self._write_existing(process_code=None, OLD_process_code=None, last_imported=None)
+        self.assertEqual(len(calls), 1)
+        _, written = calls[0]
+        self.assertEqual(written[0]["process_code"], "new")
+        self.assertIn("last_birddog_update", written[0])
+
+    def test_existing_process_code_is_kept(self):
+        self.assertEqual(self._write_existing(process_code="review"), [])
+
+    def test_old_process_code_blocks_new(self):
+        # imported with a code that had no new equivalent: blank on purpose
+        self.assertEqual(self._write_existing(OLD_process_code="C3"), [])
+
+    def test_imported_doc_with_blank_codes_is_marked_new_and_relooked_up(self):
+        # the spreadsheet row had no process code at all: unprocessed, like a new doc;
+        # its page lookups re-run so a finding aid still ends up Bibliographical/reject
+        calls = self._write_existing(last_imported="2026-11-13", availability="linked")
+        _, written = calls[0]
+        self.assertEqual(written[0]["process_code"], "new")
+        self.assertEqual(written[0]["lookup_status"], "invalid")
+
+    def test_unimported_new_doc_keeps_its_lookup_status(self):
+        _, written = self._write_existing(process_code=None)[0]
+        self.assertNotIn("lookup_status", written[0])
+
+    def test_doc_without_a_file_is_not_marked_new(self):
+        for availability in ("unlinked", "redlinked", "error"):
+            self.db.write_calls.clear()
+            self.assertEqual(self._write_existing(last_imported="2026-11-13", availability=availability), [])
+
+    def test_changed_doc_with_process_code_does_not_get_new(self):
+        self.db.lookup_map["Documents"] = {"https://x/1": "d1"}
+        self.db.records["Documents"] = {"d1": {"Id": "d1", "url": "https://x/1", "title": "old",
+                                               "process_code": "save"}}
+        doc_records = {"https://x/1": {"url": "https://x/1", "title": "new"}}
+        self.updater._update_doc_records_from_records(doc_records, update_doc_metadata=False)
+        _, written = self.db.write_calls[0]
+        self.assertNotIn("process_code", written[0])
+
+
+    # --- content change under a known url ---
+
+    def _refresh(self, current, fresh):
+        self.db.lookup_map["Documents"] = {"https://x/1": "d1"}
+        self.db.records["Documents"] = {"d1": {"Id": "d1", "url": "https://x/1", "title": "1",
+                                               "process_code": "save", **current}}
+        doc_records = {"https://x/1": {"url": "https://x/1", "title": "1", **fresh}}
+        self.updater._update_doc_records_from_records(doc_records, update_doc_metadata=False)
+        return [rec for _, recs in self.db.write_calls for rec in recs]
+
+    def test_sha1_change_flags_anomaly(self):
+        written = self._refresh({"sha1_hash": "aaa"}, {"sha1_hash": "bbb"})
+        self.assertEqual(len(written), 1)
+        self.assertIs(written[0]["anomaly"], True)
+        self.assertEqual(written[0]["anomaly_comment"], "Document content changed")
+        self.assertEqual(written[0]["sha1_hash"], "bbb")
+        self.assertIs(written[0]["dupes_checked"], False)  # recheck under the new hash
+        self.assertNotIn("process_code", written[0])
+
+    def test_sha1_change_on_duplicate_only_flags_anomaly(self):
+        written = self._refresh({"sha1_hash": "aaa", "process_code": "duplicate",
+                                 "is_duplicate": 1, "num_duplicates": 0},
+                                {"sha1_hash": "bbb"})
+        self.assertIs(written[0]["anomaly"], True)
+        self.assertEqual(written[0]["anomaly_comment"],
+                         "Document content changed (part of a duplicate group, as a duplicate)")
+        self.assertNotIn("dupes_checked", written[0])
+        self.assertNotIn("process_code", written[0])
+
+    def test_sha1_change_on_prevailing_doc_only_flags_anomaly(self):
+        written = self._refresh({"sha1_hash": "aaa", "is_duplicate": 0, "num_duplicates": 2},
+                                {"sha1_hash": "bbb"})
+        self.assertIs(written[0]["anomaly"], True)
+        self.assertEqual(written[0]["anomaly_comment"],
+                         "Document content changed (part of a duplicate group, as the prevailing document)")
+        self.assertNotIn("dupes_checked", written[0])
+        self.assertEqual(self.db.create_calls, [])
+        self.assertEqual(self.db.delete_calls, [])
+
+    def test_sha1_change_appends_to_existing_comment(self):
+        written = self._refresh({"sha1_hash": "aaa", "anomaly": True, "anomaly_comment": "pages out of order"},
+                                {"sha1_hash": "bbb"})
+        self.assertEqual(written[0]["anomaly_comment"], "pages out of order; Document content changed")
+
+    def test_sha1_change_note_is_not_repeated(self):
+        written = self._refresh({"sha1_hash": "aaa", "anomaly": True,
+                                 "anomaly_comment": "Document content changed"},
+                                {"sha1_hash": "bbb"})
+        self.assertEqual(written[0]["anomaly_comment"], "Document content changed")
+
+    def test_same_sha1_is_not_an_anomaly(self):
+        self.assertEqual(self._refresh({"sha1_hash": "aaa"}, {"sha1_hash": "aaa"}), [])
+
+    def test_first_sha1_is_not_an_anomaly(self):
+        # metadata arriving for the first time is not a content change
+        written = self._refresh({"sha1_hash": None}, {"sha1_hash": "aaa"})
+        self.assertEqual(len(written), 1)
+        self.assertNotIn("anomaly", written[0])
+        self.assertNotIn("dupes_checked", written[0])
+
+    def test_missing_fresh_sha1_is_not_an_anomaly(self):
+        # e.g. the file is unlinked and no metadata came back
+        written = self._refresh({"sha1_hash": "aaa"}, {"availability": "unlinked"})
+        self.assertNotIn("anomaly", written[0])
+
+    def test_new_doc_is_not_an_anomaly(self):
+        doc_records = {"https://x/1": {"url": "https://x/1", "title": "1", "sha1_hash": "aaa"}}
+        self.updater._update_doc_records_from_records(doc_records, update_doc_metadata=False)
+        _, written = self.db.write_calls[0]
+        self.assertNotIn("anomaly", written[0])
+
+
 class TestLinkHashDuplicates(unittest.TestCase):
     """
     link_hash_duplicates() makes two independent scan() sequences against
@@ -1095,6 +1370,7 @@ class TestLinkHashDuplicates(unittest.TestCase):
         self.db.scan_pages_by_view[("Documents", "BD:Need Dupe Check")] = [([], False)]
         result = self.updater.link_hash_duplicates()
         self.assertFalse(result)
+        self.assertEqual(self.db.update_calls, [])
         self.assertEqual(self.db.write_calls, [])
         self.assertEqual(self.db.create_calls, [])
 
@@ -1106,7 +1382,7 @@ class TestLinkHashDuplicates(unittest.TestCase):
 
         self.assertTrue(result)
         self.assertEqual(self.db.create_calls, [])
-        _, updates = self.db.write_calls[0]
+        _, updates = self.db.update_calls[0]
         self.assertEqual(updates, [{"url": "https://x/1", "dupes_checked": True}])
 
     def test_fresh_group_of_two_new_docs(self):
@@ -1121,8 +1397,10 @@ class TestLinkHashDuplicates(unittest.TestCase):
         self.assertEqual(self.db.links[("Documents", "duplicate_of", "d2")], {"d1"})
         self.assertNotIn(("Documents", "duplicates", "d2"), self.db.links)
         self.assertNotIn(("Documents", "duplicate_of", "d1"), self.db.links)
-        urls_checked = {u["url"] for _, updates in self.db.write_calls for u in updates}
+        urls_checked = {u["url"] for _, updates in self.db.update_calls for u in updates}
         self.assertEqual(urls_checked, {"https://x/1", "https://x/2"})
+        codes = {u["url"]: u.get("process_code") for _, updates in self.db.update_calls for u in updates}
+        self.assertEqual(codes, {"https://x/1": None, "https://x/2": "duplicate"})
 
     def test_new_doc_joins_already_linked_group(self):
         self.db.links[("Documents", "duplicates", "d1")] = {"d2"}
@@ -1138,8 +1416,12 @@ class TestLinkHashDuplicates(unittest.TestCase):
         self.assertEqual(self.db.links[("Documents", "duplicates", "d1")], {"d2", "d3"})
         self.assertEqual(self.db.links[("Documents", "duplicate_of", "d3")], {"d1"})
         self.assertEqual(self.db.links[("Documents", "duplicate_of", "d2")], {"d1"})
-        _, updates = self.db.write_calls[0]
-        self.assertEqual(updates, [{"url": "https://x/3", "dupes_checked": True}])
+        _, updates = self.db.update_calls[0]
+        # every duplicate_of member of a touched group is (re)marked duplicate
+        self.assertCountEqual(updates, [
+            {"url": "https://x/3", "dupes_checked": True, "process_code": "duplicate"},
+            {"url": "https://x/2", "process_code": "duplicate"},
+        ])
 
     def test_primary_can_be_an_already_checked_older_member(self):
         # d1 has the lower Id (created earlier) but is only now getting its
@@ -1155,8 +1437,11 @@ class TestLinkHashDuplicates(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual(self.db.links[("Documents", "duplicates", "d1")], {"d9"})
         self.assertEqual(self.db.links[("Documents", "duplicate_of", "d9")], {"d1"})
-        _, updates = self.db.write_calls[0]
-        self.assertEqual(updates, [{"url": "https://x/1", "dupes_checked": True}])
+        _, updates = self.db.update_calls[0]
+        self.assertCountEqual(updates, [
+            {"url": "https://x/1", "dupes_checked": True},
+            {"url": "https://x/9", "process_code": "duplicate"},
+        ])
 
     def test_mixed_batch_grouped_and_ungrouped(self):
         d1 = {"Id": "d1", "url": "https://x/1", "sha1_hash": "hA"}
@@ -1170,8 +1455,98 @@ class TestLinkHashDuplicates(unittest.TestCase):
         self.assertEqual(self.db.links[("Documents", "duplicates", "d1")], {"d2"})
         self.assertNotIn(("Documents", "duplicates", "d3"), self.db.links)
         self.assertNotIn(("Documents", "duplicate_of", "d3"), self.db.links)
-        urls_checked = {u["url"] for _, updates in self.db.write_calls for u in updates}
+        urls_checked = {u["url"] for _, updates in self.db.update_calls for u in updates}
         self.assertEqual(urls_checked, {"https://x/1", "https://x/2", "https://x/3"})
+        self.assertEqual(self.db.write_calls, [])  # bookkeeping goes through update()
+        codes = {u["url"]: u.get("process_code") for _, updates in self.db.update_calls for u in updates}
+        self.assertEqual(codes, {"https://x/1": None, "https://x/2": "duplicate", "https://x/3": None})
+
+
+    # --- imported records prevail ---
+
+    def _updates_by_url(self):
+        result = {}
+        for _, updates in self.db.update_calls:
+            for u in updates:
+                result.setdefault(u["url"], {}).update(u)
+        return result
+
+    def test_imported_doc_prevails_over_lower_id(self):
+        d1 = {"Id": "d1", "url": "https://x/1", "sha1_hash": "hA"}
+        d2 = {"Id": "d2", "url": "https://x/2", "sha1_hash": "hA",
+              "last_imported": "2026-11-14", "process_code": "save"}
+        self._seed([d1, d2], [d1, d2])
+
+        self.updater.link_hash_duplicates()
+
+        self.assertEqual(self.db.links[("Documents", "duplicates", "d2")], {"d1"})
+        self.assertEqual(self.db.links[("Documents", "duplicate_of", "d1")], {"d2"})
+        updates = self._updates_by_url()
+        self.assertEqual(updates["https://x/1"]["process_code"], "duplicate")
+        self.assertNotIn("process_code", updates["https://x/2"])
+
+    def test_imported_non_prevailing_keeps_code_and_is_flagged(self):
+        d1 = {"Id": "d1", "url": "https://x/1", "sha1_hash": "hA",
+              "last_imported": "2026-11-14", "process_code": "save"}
+        d2 = {"Id": "d2", "url": "https://x/2", "sha1_hash": "hA",
+              "last_imported": "2026-11-14", "process_code": "check",
+              "anomaly_comment": "formerly C3 process code"}
+        self._seed([d1, d2], [d1, d2])
+
+        self.updater.link_hash_duplicates()
+
+        self.assertEqual(self.db.links[("Documents", "duplicate_of", "d2")], {"d1"})
+        updates = self._updates_by_url()
+        self.assertNotIn("process_code", updates["https://x/2"])
+        self.assertIs(updates["https://x/2"]["anomaly"], True)
+        self.assertEqual(updates["https://x/2"]["anomaly_comment"],
+                         "formerly C3 process code; hash duplicate of https://x/1")
+        self.assertNotIn("anomaly", updates["https://x/1"])
+
+    def test_imported_duplicate_does_not_prevail_and_is_not_flagged(self):
+        # the spreadsheet already marked d1 a duplicate (DP)
+        d1 = {"Id": "d1", "url": "https://x/1", "sha1_hash": "hA",
+              "last_imported": "2026-11-14", "process_code": "duplicate"}
+        d2 = {"Id": "d2", "url": "https://x/2", "sha1_hash": "hA",
+              "last_imported": "2026-11-14", "process_code": "save"}
+        self._seed([d1, d2], [d1, d2])
+
+        self.updater.link_hash_duplicates()
+
+        self.assertEqual(self.db.links[("Documents", "duplicates", "d2")], {"d1"})
+        self.assertEqual(self._updates_by_url()["https://x/1"], {"url": "https://x/1", "dupes_checked": True})
+
+    def test_existing_prevailing_doc_is_kept(self):
+        # d5 already prevails; an imported doc with a lower Id joining later
+        # does not take over
+        self.db.links[("Documents", "duplicates", "d5")] = {"d6"}
+        d1 = {"Id": "d1", "url": "https://x/1", "sha1_hash": "hA",
+              "last_imported": "2026-11-14", "process_code": "save"}
+        d5 = {"Id": "d5", "url": "https://x/5", "sha1_hash": "hA", "num_duplicates": 1}
+        d6 = {"Id": "d6", "url": "https://x/6", "sha1_hash": "hA", "process_code": "duplicate"}
+        self._seed([d1], [d1, d5, d6])
+
+        self.updater.link_hash_duplicates()
+
+        self.assertEqual(self.db.links[("Documents", "duplicates", "d5")], {"d1", "d6"})
+        self.assertEqual(self.db.links[("Documents", "duplicate_of", "d1")], {"d5"})
+        updates = self._updates_by_url()
+        self.assertNotIn("process_code", updates["https://x/1"])
+        self.assertEqual(updates["https://x/1"]["anomaly_comment"], "hash duplicate of https://x/5")
+        # d6 is already "duplicate": nothing to write
+        self.assertNotIn("https://x/6", updates)
+
+    def test_hash_duplicate_note_is_not_repeated(self):
+        d1 = {"Id": "d1", "url": "https://x/1", "sha1_hash": "hA", "num_duplicates": 1,
+              "last_imported": "2026-11-14", "process_code": "save"}
+        d2 = {"Id": "d2", "url": "https://x/2", "sha1_hash": "hA",
+              "last_imported": "2026-11-14", "process_code": "save",
+              "anomaly": True, "anomaly_comment": "hash duplicate of https://x/1"}
+        self._seed([d2], [d1, d2])
+
+        self.updater.link_hash_duplicates()
+
+        self.assertEqual(self._updates_by_url()["https://x/2"], {"url": "https://x/2", "dupes_checked": True})
 
 
 class TestUpdateDocRecordsValidation(unittest.TestCase):
@@ -1281,7 +1656,9 @@ class TestCompleteTranslation(unittest.TestCase):
         self.assertEqual(len(pages_write[1]), 1)
         self.assertEqual(pages_write[1][0]["description"], "Translated 1")
 
-        docs_write = [c for c in self.db.write_calls if c[0] == "Documents"][0]
+        # bookkeeping write: update-only, so a deleted doc can't be recreated
+        self.assertEqual([c for c in self.db.write_calls if c[0] == "Documents"], [])
+        docs_write = [c for c in self.db.update_calls if c[0] == "Documents"][0]
         self.assertEqual(docs_write[1], [{"url": "https://x/1", "lookup_status": "invalid"}])
 
     def test_no_matching_translation_writes_nothing(self):
@@ -1329,6 +1706,247 @@ class TestBatchSplitting(unittest.TestCase):
         (name, kind, desc, total, batches, *_), kw = self.recorded[0]
         self.assertEqual(batches[0]["titles"], [_normalize_title("архів:дажо/д ")])
         self.assertTrue(batches[0]["deep"])
+
+    def test_start_update_drops_db_excluded_titles(self):
+        self.manager.start_update(
+            ["Архів:Єврейське_містечко/Подільська_губернія", "Архів:ДАХмО/227"], deep=True)
+        (name, kind, desc, total, batches, *_), kw = self.recorded[0]
+        self.assertEqual(total, 1)
+        self.assertEqual(batches[0]["titles"], [_normalize_title("Архів:ДАХмО/227")])
+
+    def test_start_update_all_db_excluded_queues_nothing(self):
+        self.assertIsNone(self.manager.start_update(["Архів:Єврейське_містечко"], deep=True))
+        self.assertEqual(self.recorded, [])
+
+
+class TestUpdatePageRecordsDbExcluded(unittest.TestCase):
+    def setUp(self):
+        self.updater = make_updater()
+        self.requested = []
+
+        def fake_get_page_info(titles):
+            self.requested.extend(titles)
+            return [], []
+        self.updater._get_page_info = fake_get_page_info
+
+    def test_all_excluded_returns_false_without_fetching(self):
+        result = self.updater.update_page_records(
+            ["Архів:Єврейське_містечко", "Архів:Єврейське_містечко/Київська_губернія"])
+        self.assertFalse(result)
+        self.assertEqual(self.requested, [])
+
+    def test_excluded_titles_filtered_from_mixed_batch(self):
+        self.updater.update_page_records(
+            ["Архів:Єврейське_містечко/Київська_губернія", "Архів:ДАКО/1/325"])
+        self.assertEqual(self.requested, ["Архів:ДАКО/1/325"])
+
+
+class TestUpdatePageRecordsRedlinkedChildren(unittest.TestCase):
+    """A parent page's red-linked children (no wiki page yet) stay linked to it
+    when a record exists for them, e.g. one the spreadsheet importer made."""
+
+    PARENT = "Архів:ДАЧкО/Р"
+    LIVE = "Архів:ДАЧкО/Р-53"
+    RED = "Архів:ДАЧкО/Р-106"
+    RED_NO_RECORD = "Архів:ДАЧкО/Р-999"
+    GONE = "Архів:ДАЧкО/Р-7"
+
+    def setUp(self):
+        self.db = FakeDB()
+        ids = {self.PARENT: "p", self.LIVE: "c_live", self.RED: "c_red", self.GONE: "c_gone"}
+        self.db.lookup_map["Pages"] = {page_url_from_title(_normalize_title(t)): i for t, i in ids.items()}
+        self.db.records["Pages"] = {
+            i: {"Id": i, **_form_simple_page_record(t)} for t, i in ids.items()}
+        self.db.links[("Pages", "children", "p")] = {"c_live", "c_red", "c_gone"}
+        self.updater = make_updater(self.db)
+        info = {
+            "title": _normalize_title(self.PARENT),
+            "record": _form_simple_page_record(self.PARENT),
+            "links": {
+                "parent": None,
+                "children": [
+                    {"title": self.LIVE, "exists": True},
+                    {"title": self.RED, "exists": False},
+                    {"title": self.RED_NO_RECORD, "exists": False},
+                ],
+                "internal_links": [], "commons_links": [], "interwiki_links": [],
+                "external_links": [],
+            },
+        }
+        self.updater._get_page_info = lambda titles: ([info], [])
+
+    def test_redlinked_child_with_record_stays_linked(self):
+        self.updater.update_page_records([self.PARENT], update_doc_metadata=False)
+        self.assertEqual(self.db.links[("Pages", "children", "p")], {"c_live", "c_red"})
+
+    def test_redlinked_child_without_record_is_not_created(self):
+        self.updater.update_page_records([self.PARENT], update_doc_metadata=False)
+        written = [rec.get("title") for _, recs in self.db.write_calls for rec in
+                   (recs if isinstance(recs, list) else [recs])]
+        self.assertNotIn(_normalize_title(self.RED_NO_RECORD), written)
+        self.assertNotIn(_normalize_title(self.RED), written)
+
+
+class TestUpdatePageRecordsDropsAllDocLinks(unittest.TestCase):
+    """A page whose wiki text no longer links any document loses its doc links
+    (unless the orphan guard keeps a curated one)."""
+
+    PAGE = "Архів:ДАЧкО"
+
+    def _run(self, doc_fields):
+        db = FakeDB()
+        page_url = page_url_from_title(_normalize_title(self.PAGE))
+        db.lookup_map["Pages"] = {page_url: "p"}
+        db.records["Pages"] = {"p": {"Id": "p", **_form_simple_page_record(self.PAGE)}}
+        db.records["Documents"] = {"d": {"Id": "d", "url": "https://ck.archives.gov.ua/",
+                                         "owning_pages": [{"Id": "p"}], **doc_fields}}
+        db.links[("Pages", "doc_links", "p")] = {"d"}
+        updater = make_updater(db)
+        info = {"title": _normalize_title(self.PAGE), "record": _form_simple_page_record(self.PAGE),
+                "links": {"parent": None, "children": [], "internal_links": [], "commons_links": [],
+                          "interwiki_links": [], "external_links": ["https://ck.archives.gov.ua/"]}}
+        updater._get_page_info = lambda titles: ([info], [])
+        updater.update_page_records([self.PAGE], update_doc_metadata=False)
+        return db.links[("Pages", "doc_links", "p")]
+
+    def test_uncurated_link_is_removed(self):
+        self.assertEqual(self._run({}), set())
+
+    def test_curated_link_is_kept_by_the_guard(self):
+        self.assertEqual(self._run({"last_imported": "2026-11-18"}), {"d"})
+
+
+class TestSelfLinkCuration(unittest.TestCase):
+    """Curated values on a self-link record (doc url == its page url) move to the
+    page's one real document; the self-link record itself is left in place."""
+
+    PAGE = "Архів:ДАЧкО/8/1/33"
+    PAGE_URL = "https://uk.wikisource.org/wiki/Архів:ДАЧкО/8/1/33"
+    FILE = "https://commons.wikimedia.org/wiki/File:DACHKO_8-1-33_test.pdf"
+    FILE2 = "https://commons.wikimedia.org/wiki/File:DACHKO_8-1-33_test_2.pdf"
+
+    def _db(self, extra=None):
+        db = FakeDB()
+        db.records["Documents"] = {
+            "s": {"Id": "s", "url": self.PAGE_URL, "label": "DACHKO/8/1/33", "process_code": "save",
+                  "OLD_process_code": "P2", "doc_type": ["Legal & Land"], "comments": "team note",
+                  "last_imported": "2026-11-19", "filename": "DACHKO-8-1-33", "import_message": None},
+            "r": {"Id": "r", "url": self.FILE, "label": "DACHKO/8/1/33", "process_code": "new",
+                  "filename": "DACHKO-8-1-33", "import_message": None},
+            **(extra or {}),
+        }
+        return db
+
+    def _updates(self, db):
+        return {u["url"]: u for _, recs in db.update_calls for u in recs}
+
+    def test_copies_onto_the_one_candidate(self):
+        db = self._db()
+        changed = make_updater(db)._propagate_kept_doc_curation(
+            {"p": (_normalize_title(self.PAGE), {"r"}, {"s"})})
+        self.assertTrue(changed)
+        upd = self._updates(db)
+        self.assertEqual(upd[self.FILE]["process_code"], "save")
+        self.assertEqual(upd[self.FILE]["OLD_process_code"], "P2")
+        self.assertEqual(upd[self.FILE]["doc_type"], ["Legal & Land"])
+        self.assertEqual(upd[self.FILE]["comments"], "team note")
+        self.assertNotIn("filename", upd[self.FILE])   # same value already
+        self.assertIn("copied from self-link record", upd[self.FILE]["import_message"])
+        self.assertIn("copied to " + self.FILE, upd[self.PAGE_URL]["import_message"])
+        self.assertEqual(set(upd[self.PAGE_URL]), {"url", "import_message"})
+
+    def test_two_candidates_copy_nothing_and_note_once(self):
+        db = self._db({"r2": {"Id": "r2", "url": self.FILE2, "process_code": "new"}})
+        updater = make_updater(db)
+        updater._propagate_kept_doc_curation({"p": (_normalize_title(self.PAGE), {"r", "r2"}, {"s"})})
+        upd = self._updates(db)
+        self.assertEqual(set(upd), {self.PAGE_URL})
+        self.assertIn("2 candidate documents", upd[self.PAGE_URL]["import_message"])
+        db.records["Documents"]["s"]["import_message"] = upd[self.PAGE_URL]["import_message"]
+        db.update_calls.clear()
+        self.assertFalse(updater._propagate_kept_doc_curation(
+            {"p": (_normalize_title(self.PAGE), {"r", "r2"}, {"s"})}))
+
+    def test_self_link_with_page_fields_only_is_ignored(self):
+        db = self._db()
+        for f in ("process_code", "OLD_process_code", "doc_type"):
+            db.records["Documents"]["s"][f] = None
+        self.assertFalse(make_updater(db)._propagate_kept_doc_curation(
+            {"p": (_normalize_title(self.PAGE), {"r"}, {"s"})}))
+
+    def test_second_run_is_a_no_op(self):
+        db = self._db()
+        updater = make_updater(db)
+        pages = {"p": (_normalize_title(self.PAGE), {"r"}, {"s"})}
+        updater._propagate_kept_doc_curation(pages)
+        for url, u in self._updates(db).items():
+            rid = "r" if url == self.FILE else "s"
+            db.records["Documents"][rid].update(u)
+        db.update_calls.clear()
+        self.assertFalse(updater._propagate_kept_doc_curation(pages))
+
+    def _kept(self, url, extra=None):
+        db = self._db(extra)
+        db.records["Documents"]["s"]["url"] = url
+        return db
+
+    def test_broken_link_record_is_copied(self):
+        db = self._kept("http://k/")
+        make_updater(db)._propagate_kept_doc_curation({"p": (_normalize_title(self.PAGE), {"r"}, {"s"})})
+        upd = self._updates(db)
+        self.assertEqual(upd[self.FILE]["process_code"], "save")
+        self.assertIn("copied from broken link record http://k/", upd[self.FILE]["import_message"])
+
+    def test_upload_link_to_same_file_is_copied(self):
+        db = self._kept("https://upload.wikimedia.org/wikipedia/commons/d/d2/DACHKO_8-1-33_test.pdf")
+        make_updater(db)._propagate_kept_doc_curation({"p": (_normalize_title(self.PAGE), {"r"}, {"s"})})
+        self.assertEqual(self._updates(db)[self.FILE]["process_code"], "save")
+
+    def test_other_file_is_flagged_not_copied(self):
+        old = "https://commons.wikimedia.org/wiki/File:DACHKO_8-1-33_older.pdf"
+        db = self._kept(old)
+        updater = make_updater(db)
+        pages = {"p": (_normalize_title(self.PAGE), {"r"}, {"s"})}
+        self.assertTrue(updater._propagate_kept_doc_curation(pages))
+        upd = self._updates(db)
+        self.assertNotIn("process_code", upd[self.FILE])
+        self.assertTrue(upd[self.FILE]["anomaly"])
+        self.assertIn(old, upd[self.FILE]["anomaly_comment"])
+        self.assertIn("flagged for review", upd[old]["import_message"])
+        for url, u in upd.items():
+            db.records["Documents"]["r" if url == self.FILE else "s"].update(u)
+        db.update_calls.clear()
+        self.assertFalse(updater._propagate_kept_doc_curation(pages))
+
+    def test_kept_doc_kind(self):
+        page = normalize_url(self.PAGE_URL)
+        self.assertEqual(_kept_doc_kind(self.PAGE_URL, page, self.FILE), "self-link")
+        self.assertEqual(_kept_doc_kind("http://k/", page, self.FILE), "broken link")
+        self.assertEqual(_kept_doc_kind(
+            "https://upload.wikimedia.org/wikipedia/commons/d/d2/DACHKO_8-1-33_test.pdf", page, self.FILE), "same file")
+        self.assertEqual(_kept_doc_kind(
+            "https://upload.wikimedia.org/wikipedia/commons/d/d2/other.pdf", page, self.FILE), "other file")
+        self.assertEqual(_kept_doc_kind("https://www.familysearch.org/film/1", page, self.FILE), "other file")
+
+    def test_copy_rules(self):
+        copy, kept = _self_link_copy(
+            {"process_code": "save", "comments": "a", "filename": "X-1", "processor": "jb"},
+            {"process_code": "check", "comments": "", "filename": "X-1-default", "label": "X/1", "processor": "jb"})
+        self.assertEqual(copy, {"comments": "a"})
+        self.assertEqual(kept, ["process_code", "filename"])
+        copy, _ = _self_link_copy({"filename": "custom"}, {"filename": "X-1", "label": "X/1"})
+        self.assertEqual(copy, {"filename": "custom"})
+
+
+class TestDbExcluded(unittest.TestCase):
+    def test_root_and_subpages_excluded(self):
+        self.assertTrue(db_excluded("Архів:Єврейське_містечко"))
+        self.assertTrue(db_excluded("Архів:Єврейське містечко/Подільська губернія"))
+
+    def test_other_titles_not_excluded(self):
+        self.assertFalse(db_excluded("Архів:ДАХмО/227/2д/370"))
+        # prefix match needs a "/" boundary
+        self.assertFalse(db_excluded("Архів:Єврейське_містечко_2"))
 
 
 class TestExecuteSubtaskDispatch(unittest.TestCase):

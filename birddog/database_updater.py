@@ -1,10 +1,7 @@
-# (c) 2025 Jonathan Brandt
-# Licensed under the MIT License. See LICENSE file in the project root.
-
 from __future__ import annotations
 
 from datetime import datetime
-from urllib.parse import urlparse, urlunparse, unquote, quote
+from urllib.parse import urlsplit, urlunsplit, unquote, quote
 from pathlib import PurePosixPath
 import json
 import re
@@ -18,6 +15,7 @@ from birddog.wiki import (
     API_URL,
     archive_label_priority,
     canonicalize_title,
+    db_excluded,
     page_label,
     get_root_label,
     literal_parent_title,
@@ -244,7 +242,7 @@ def _sniff_suffix(url_or_title: str) -> str | None:
       - None (unknown / webpage)
     """
     # Remove query / fragment
-    parsed = urlparse(url_or_title)
+    parsed = urlsplit(url_or_title)
     path = parsed.path or url_or_title
 
     suffix = PurePosixPath(path).suffix.lower().lstrip(".")
@@ -267,10 +265,66 @@ _FILE_NS_RE = re.compile(r'^(?:File|Файл):', re.IGNORECASE)
 _DOC_LINK_BLOCKLIST = [
     "FSMosaicTreeLogo",
     "familysearch.org",
+    "openstreetmap.org",
 ]
 
+# Hosts whose links are only documents when they point at a document file
+# (pdf, djvu, ...): the Ukrainian state archives' own websites, which archive
+# pages link for their homepage, fund lists and inventory index pages.
+_DOC_LINK_FILES_ONLY_HOST_SUFFIXES = ("archives.gov.ua",)
+
 def _allowed_doc_link(link):
-    return all([item not in link for item in _DOC_LINK_BLOCKLIST])
+    if any(item in link for item in _DOC_LINK_BLOCKLIST):
+        return False
+    host = (urlsplit(link).hostname or "").lower()
+    if any(host == suffix or host.endswith("." + suffix) for suffix in _DOC_LINK_FILES_ONLY_HOST_SUFFIXES):
+        return _sniff_suffix(link) == "document"
+    return True
+
+# A file linked only from fond/opus pages is an opus inventory (description
+# file), an archival catalog or a similar finding aid, not a record.
+# refresh_doc_lookups gives it these codes in place of the "new" workflow code.
+BIBLIOGRAPHICAL_DOC_TYPE = "Bibliographical"
+BIBLIOGRAPHICAL_PROCESS_CODE = "reject"
+_BIBLIOGRAPHICAL_PAGE_LEVELS = ("fond", "opus")
+
+def _is_document_file_url(url):
+    """True for a wiki file (commons / wikisource) or a url ending in a
+    document suffix (pdf, djvu, ...); False for web pages."""
+    if _source_from_url(url):
+        path = urlsplit(url).path
+        return (path.startswith("/wiki/")
+                and bool(_FILE_NS_RE.match(unquote(path[len("/wiki/"):]))))
+    return _sniff_suffix(url) == "document"
+
+def is_bibliographical_placement(url, owner_pages):
+    """Placement rule for finding aids: a document file whose owning pages are
+    all fond or opus pages of a (non-aggregator) archive. owner_pages are Pages
+    records with "level" and "root_label"; an aggregator archive's page (e.g.
+    Heo, whose pages sit at fond depth but link real case files) disqualifies."""
+    pages = list(owner_pages)
+    return (bool(pages)
+            and all(p.get("level") in _BIBLIOGRAPHICAL_PAGE_LEVELS
+                    and not archive_label_priority(p.get("root_label"))[0]
+                    for p in pages)
+            and _is_document_file_url(url))
+
+def bibliographical_lookup_fields(doc_rec, owner_pages):
+    """Fields that mark doc_rec as a finding aid during the page lookups, or {}
+    when it isn't one or already has codes. Only a document birddog itself
+    coded (process_code blank or "new", no doc_type, no legacy OLD_* codes)
+    is changed; a rejected finding aid also leaves the location queue."""
+    if doc_rec.get("process_code") not in (None, "", _NEW_PROCESS_CODE):
+        return {}
+    if doc_rec.get("doc_type") or doc_rec.get("OLD_process_code") or doc_rec.get("OLD_doc_type"):
+        return {}
+    if not is_bibliographical_placement(doc_rec.get("url") or "", owner_pages):
+        return {}
+    update = {"doc_type": [BIBLIOGRAPHICAL_DOC_TYPE],
+              "process_code": BIBLIOGRAPHICAL_PROCESS_CODE}
+    if doc_rec.get("location_status") == "pending":
+        update["location_status"] = None
+    return update
 
 # Fields written onto a Document record by the spreadsheet import pipeline
 # (database_importer.py: doc_only_fields | doc_and_page_fields). A document
@@ -278,10 +332,169 @@ def _allowed_doc_link(link):
 # processor notes, etc.) that must not be silently lost if the live wiki
 # page's link set no longer references it.
 _DOC_PROCESSING_STATE_FIELDS = (
-    "last_imported", "doc_type", "content_code", "process_code", "comments",
+    "last_imported", "OLD_doc_type", "OLD_content_code", "OLD_process_code", "comments",
     "reference_date", "processor", "language", "when_transcribed",
     "pages_processed", "import_message",
 )
+
+# Workflow state for a Document that has not been processed yet: one birddog
+# discovers on its own, and an imported one whose spreadsheet row had no process
+# code at all. A doc with a process code (old or new) is left alone, even when
+# its old code had no new equivalent and left process_code blank on purpose.
+_NEW_PROCESS_CODE = "new"
+# set by link_hash_duplicates on a birddog-created doc that gets a duplicate_of
+# link (imported docs keep their process_code, see _mark_hash_duplicate)
+_DUPLICATE_PROCESS_CODE = "duplicate"
+
+# Flagged when a wiki file's content changes under a url birddog already knows.
+# sha1_hash only comes from the MediaWiki file metadata, so this is wiki-only.
+_CONTENT_CHANGED_COMMENT = "Document content changed"
+
+def _in_duplicate_group(doc_rec):
+    # num_duplicates / is_duplicate are rollup counts of the duplicates /
+    # duplicate_of links, returned by a full read of the record
+    return bool(doc_rec.get("num_duplicates") or doc_rec.get("is_duplicate"))
+
+def _content_change_fields(current_rec, record):
+    """Fields to write for a content change, or {} when the stored and freshly
+    fetched sha1 hashes don't both exist or are equal. Always the anomaly flag
+    (an existing anomaly_comment is kept, with this note appended once).
+    A doc outside any duplicate group also gets dupes_checked reset, so
+    link_hash_duplicates checks the new hash; a doc in a group (prevailing or
+    duplicate) is left for special handling: links and dupes_checked untouched."""
+    old_hash, new_hash = current_rec.get("sha1_hash"), record.get("sha1_hash")
+    if not old_hash or not new_hash or old_hash == new_hash:
+        return {}
+    in_group = _in_duplicate_group(current_rec)
+    note = _CONTENT_CHANGED_COMMENT
+    if in_group:
+        role = "a duplicate" if current_rec.get("is_duplicate") else "the prevailing document"
+        note = f"{note} (part of a duplicate group, as {role})"
+    comment = current_rec.get("anomaly_comment") or ""
+    if _CONTENT_CHANGED_COMMENT not in comment:
+        comment = f"{comment}; {note}" if comment else note
+    fields = {"anomaly": True, "anomaly_comment": comment}
+    if not in_group:
+        fields["dupes_checked"] = False
+    return fields
+
+# Hash-duplicate groups (link_hash_duplicates). Fields read for every member.
+_DUPE_GROUP_FIELDS = ["url", "sha1_hash", "last_imported", "process_code",
+                      "num_duplicates", "anomaly_comment"]
+
+def _choose_prevailing(members):
+    """Pick the prevailing document of a hash group ({Id: rec}).
+
+    A group that already has one (a member with duplicates links, i.e.
+    num_duplicates > 0) keeps it. Otherwise imported records prevail, since
+    they carry the spreadsheet's curated state: first an imported member not
+    marked "duplicate", then any imported member, then any member, with ties
+    going to the lowest Id (the first created)."""
+    current = sorted(rid for rid, rec in members.items() if rec.get("num_duplicates"))
+    if current:
+        return current[0]
+    def rank(rid):
+        rec = members[rid]
+        imported = bool(rec.get("last_imported"))
+        not_duplicate = rec.get("process_code") != _DUPLICATE_PROCESS_CODE
+        return (not (imported and not_duplicate), not imported, rid)
+    return min(members, key=rank)
+
+def _mark_hash_duplicate(rec, prevailing):
+    """Fields to write on a non-prevailing member of a hash group. A
+    birddog-created doc becomes process_code "duplicate". An imported doc keeps
+    its curated process_code and is flagged for review instead (unless it is
+    already "duplicate"), with the note added to anomaly_comment once."""
+    if not rec.get("last_imported"):
+        if rec.get("process_code") == _DUPLICATE_PROCESS_CODE:
+            return {}
+        return {"process_code": _DUPLICATE_PROCESS_CODE}
+    if rec.get("process_code") == _DUPLICATE_PROCESS_CODE:
+        return {}
+    note = f"hash duplicate of {prevailing['url']}"
+    comment = rec.get("anomaly_comment") or ""
+    if note in comment:
+        return {}
+    return {"anomaly": True, "anomaly_comment": f"{comment}; {note}" if comment else note}
+
+_NOT_A_FILE_AVAILABILITY = ("unlinked", "redlinked", "error")
+
+def _needs_new_process_code(doc_rec, record=None):
+    """True for a doc with no process code, old or new, whose file exists (per
+    the freshly fetched record when given, else the stored one). An imported doc
+    qualifies too: its spreadsheet row simply had no process code."""
+    if any(doc_rec.get(field) for field in ("process_code", "OLD_process_code")):
+        return False
+    availability = (record or {}).get("availability", doc_rec.get("availability"))
+    return availability not in _NOT_A_FILE_AVAILABILITY
+
+# Curated values a spreadsheet import may have put on a document the wiki page
+# does not link (kept on the page by the orphan guard): a self-link record (url
+# is the page's own url), a broken url, or a raw upload.wikimedia.org link to
+# the file. They are copied onto the page's one real document, see
+# DatabaseUpdater._propagate_kept_doc_curation.
+_SELF_LINK_COPY_FIELDS = (
+    "last_imported", "reference_date", "OLD_doc_type", "OLD_content_code", "OLD_process_code",
+    "process_code", "doc_type", "doc_structure", "doc_scope", "language", "comments",
+    "processor", "pages_processed", "when_transcribed", "index_process_type", "filename",
+    "OLD_page_description",
+)
+# Only a self-link record holding one of these is worth propagating: fond/opus
+# self-links carry nothing but copies of their page's own fields (comments,
+# dates), which must not make a birddog-found document look imported.
+_SELF_LINK_CURATED_FIELDS = (
+    "OLD_doc_type", "OLD_content_code", "OLD_process_code", "process_code", "doc_type",
+    "doc_structure", "doc_scope", "language", "processor", "pages_processed",
+    "when_transcribed", "index_process_type",
+)
+_AMBIGUOUS_NOTE = "candidate documents on the page; curated values not copied"
+_OTHER_FILE_NOTE = "flagged for review, curated values not copied"
+
+def _kept_doc_kind(kept_url, page_url, candidate_url):
+    """How a guard-kept imported document relates to the page's one real
+    document: "self-link" (its url is the page's), "broken link" (no real host,
+    e.g. http://k/), "same file" (a raw upload.wikimedia.org link to the
+    candidate's file) or "other file" (anything else: a different, possibly
+    valid file or site, which a person has to choose between)."""
+    url = normalize_url(kept_url or "")
+    if url == page_url:
+        return "self-link"
+    parsed = urlsplit(url)
+    host = parsed.hostname or ""
+    if "." not in host:
+        return "broken link"
+    if host == "upload.wikimedia.org":
+        name = unquote(parsed.path.rsplit("/", 1)[-1]).replace(" ", "_")
+        candidate = unquote((candidate_url or "").split("File:", 1)[-1]).replace(" ", "_")
+        if name and name == candidate:
+            return "same file"
+    return "other file"
+
+def _default_doc_filename(label):
+    return (label or "").lstrip("/").replace("/", "-")
+
+def _self_link_copy(self_rec, target_rec):
+    """Return ({field: value} to copy from self_rec onto target_rec, [fields kept
+    because target_rec already holds a different value]). A field is copied when
+    target_rec has no value for it, when it is process_code and target_rec only
+    has "new", or when it is filename and target_rec only has the default."""
+    copy, kept = {}, []
+    for field in _SELF_LINK_COPY_FIELDS:
+        value = self_rec.get(field)
+        if value in (None, "", [], 0):
+            continue
+        current = target_rec.get(field)
+        if current in (None, "", [], 0) \
+                or (field == "process_code" and current == _NEW_PROCESS_CODE) \
+                or (field == "filename" and current == _default_doc_filename(target_rec.get("label"))):
+            if current != value:
+                copy[field] = value
+        elif current != value:
+            kept.append(field)
+    return copy, kept
+
+def _append_message(message, addition):
+    return f"{message}; {addition}" if message else addition
 
 def _has_processing_state(doc_rec):
     return any(doc_rec.get(field) for field in _DOC_PROCESSING_STATE_FIELDS)
@@ -576,21 +789,21 @@ def _wikisource_file_name(netloc, path):
 def _normalize_url_unmapped(url):
     """normalize_url() without the wikisource -> commons file mapping."""
     url = url.strip()
-    parsed = urlparse(url)
+    parsed = urlsplit(url)
     path = _URL_PATH_UNSAFE.sub(lambda m: quote(m.group(0)), unquote(parsed.path))
     path = _canonicalize_namespace_prefix(path)
-    return urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), path, parsed.params, parsed.query, ''))
+    return urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), path, parsed.query, ''))
 
 def _map_wikisource_file_to_commons(url):
     """Map an already-normalized uk.wikisource file url to its commons file url;
     any other url is returned unchanged. The query is carried over untouched
     because a "?" inside a wiki file name is parsed as a query separator (see
     form_document_record)."""
-    parsed = urlparse(url)
+    parsed = urlsplit(url)
     name = _wikisource_file_name(parsed.netloc, parsed.path)
     if name is None:
         return url
-    return urlunparse(("https", _COMMONS_HOST, f"/wiki/File:{name}", parsed.params, parsed.query, ''))
+    return urlunsplit(("https", _COMMONS_HOST, f"/wiki/File:{name}", parsed.query, ''))
 
 def normalize_url(url):
     """Return a canonical form of a URL suitable for use as a unique identifier.
@@ -609,7 +822,7 @@ def normalize_url(url):
 
 def _source_from_url(url):
     """Return "commons", "wikisource", or None based on the URL's domain."""
-    host = urlparse(url).netloc.lower()
+    host = urlsplit(url).netloc.lower()
     if host.endswith(".wikimedia.org") or host == "wikimedia.org":
         return "commons"
     if host.endswith(".wikisource.org") or host == "wikisource.org":
@@ -618,13 +831,13 @@ def _source_from_url(url):
 
 def domain_from_url(url):
     """Return the domain (host, e.g. "uk.wikisource.org") of a URL, or None."""
-    return urlparse(url).hostname
+    return urlsplit(url).hostname
 
 def _wiki_title_and_url(url):
     """For a normalized /wiki/ url, return (title, canonical_wiki_url)."""
-    parsed = urlparse(url)
+    parsed = urlsplit(url)
     # Extract and decode title; normalize spaces to underscores for the canonical link.
-    # A "?" in a wiki filename is not a query separator; urlparse splits on it regardless,
+    # A "?" in a wiki filename is not a query separator; urlsplit splits on it regardless,
     # so re-join with the query string when the query contains no "=" (i.e. it's not a
     # real key=value query string, just a filename fragment like "?).pdf").
     raw_title = parsed.path[len("/wiki/"):]
@@ -665,7 +878,7 @@ def form_document_record(url):
     """
     unmapped_url = _normalize_url_unmapped(url)
     url = _map_wikisource_file_to_commons(unmapped_url)
-    parsed = urlparse(url)
+    parsed = urlsplit(url)
     host = parsed.netloc
     path = parsed.path
 
@@ -963,11 +1176,104 @@ class DatabaseUpdater:
 
         return None
 
+    def _propagate_kept_doc_curation(self, pages):
+        """Move curated values off imported documents the wiki page does not link.
+
+        The orphan guard keeps an imported document on its page when the wiki no
+        longer links it, so the team's work (process code, doc type, comments...)
+        is not lost. That happens when the spreadsheet row linked something other
+        than the file the wiki page links: the case page itself (a self-link
+        record, availability "error"), a broken url, a raw upload.wikimedia.org
+        link, or a different file. Meanwhile birddog creates the real file as a
+        "new" document without any of that work.
+
+        When the page links exactly one other document (see _kept_doc_kind):
+          - self-link, broken link, same file: the curated values are copied onto
+            it (see _self_link_copy) and both records get an import_message
+            note; the kept record itself is left as it is.
+          - other file: nothing is copied; the page's document is flagged
+            (anomaly, anomaly_comment) for a person to choose, and the kept record
+            gets a note.
+        With two or more candidates nothing is copied and the kept record gets a
+        note. Each note is written once. Only kept records with real curated
+        state count (see _SELF_LINK_CURATED_FIELDS).
+
+        pages: {page_id: (page_title, wiki-linked doc ids, guard-kept doc ids)}
+        Returns True if any Document was written.
+        """
+        all_ids = set()
+        for _, linked, kept in pages.values():
+            all_ids |= linked | kept
+        fields = ["url", "label", "import_message", "anomaly", "anomaly_comment"] + list(_SELF_LINK_COPY_FIELDS)
+        recs = {rec["Id"]: rec for rec in self._db.read("Documents", list(all_ids), fields=fields) if rec}
+
+        updates = []
+        def note(rec, text, once=None):
+            if once and once in (rec.get("import_message") or ""):
+                return
+            rec["import_message"] = _append_message(rec.get("import_message"), text)
+            updates.append({"url": rec["url"], "import_message": rec["import_message"]})
+
+        for page_title, linked, kept in pages.values():
+            page_url = normalize_url(page_url_from_title(page_title))
+            sources = [recs[i] for i in kept
+                       if i in recs and any(recs[i].get(f) not in (None, "", [], 0)
+                                            for f in _SELF_LINK_CURATED_FIELDS)]
+            if not sources:
+                continue
+            candidates = [recs[i] for i in linked
+                          if i in recs and normalize_url(recs[i].get("url") or "") != page_url]
+            for source in sources:
+                if len(candidates) > 1:
+                    note(source, f"{len(candidates)} {_AMBIGUOUS_NOTE}", once=_AMBIGUOUS_NOTE)
+                    continue
+                if not candidates:
+                    continue
+                target = candidates[0]
+                kind = _kept_doc_kind(source.get("url"), page_url, target.get("url"))
+                if kind == "other file":
+                    flag = f"imported document {source['url']} on this page holds curated values; check which file is right"
+                    if flag not in (target.get("anomaly_comment") or ""):
+                        target["anomaly_comment"] = _append_message(target.get("anomaly_comment"), flag)
+                        target["anomaly"] = True
+                        updates.append({"url": target["url"], "anomaly": True,
+                                        "anomaly_comment": target["anomaly_comment"]})
+                    note(source, f"other file on the page: {target['url']}; {_OTHER_FILE_NOTE}",
+                         once=_OTHER_FILE_NOTE)
+                    continue
+                copy, kept_fields = _self_link_copy(source, target)
+                if not copy:
+                    continue
+                text = f"curated values copied from {kind} record {source['url']}: {', '.join(copy)}"
+                if kept_fields:
+                    text += f" (kept existing {', '.join(kept_fields)})"
+                target.update(copy)
+                updates.append({"url": target["url"], **copy})
+                note(target, text)
+                note(source, f"curated values copied to {target['url']}")
+                _logger.info(f"Updater: copied {sorted(copy)} from {kind} {source['url']} to {target['url']}")
+        if not updates:
+            return False
+        merged = {}
+        for update in updates:
+            merged.setdefault(update["url"], {}).update(update)
+        self._db.update("Documents", list(merged.values()))
+        return True
+
     def update_page_records(self, page_titles, update_doc_metadata=True):
         if isinstance(page_titles, str):
             page_titles = [page_titles]
         if not all(isinstance(title, str) for title in page_titles):
             raise ValueError("Updater.update_page_records: page_titles must be str or sequence of str")
+
+        # every page write (tracker, manual and deep updates) funnels through
+        # here, so this is where excluded page trees are kept out of the db
+        excluded = [title for title in page_titles if db_excluded(title)]
+        if excluded:
+            _logger.info(f"Updater.update_page_records: skipping {len(excluded)} db-excluded title(s)")
+            page_titles = [title for title in page_titles if not db_excluded(title)]
+            if not page_titles:
+                return False
 
         tid = threading.get_ident()
         _logger.info(f"Updater {tid}: starting update_page_records: {len(page_titles)} titles")
@@ -978,6 +1284,7 @@ class DatabaseUpdater:
         child_link_updates = {}
         parent_link_updates = {}
         title_set = set()
+        red_child_titles = set()
         doc_urls = set()
         doc_link_updates = {}
 
@@ -1004,6 +1311,9 @@ class DatabaseUpdater:
             page_links = info.get("links", {})
             title = info["title"]
             title_set.add(title)
+            # every page that loaded gets its doc links reconciled, even when it
+            # now links no document at all: otherwise its stale links were kept
+            doc_link_updates.setdefault(title, set())
 
             parent = page_links.get("parent") or {}
             if parent.get("exists"):
@@ -1014,11 +1324,18 @@ class DatabaseUpdater:
 
             child_links = page_links.get("children") or []
             for child in child_links:
+                child_title = _normalize_title(child["title"])
                 if child.get("exists"):
-                    child_title = _normalize_title(child["title"])
                     title_set.add(child_title)
                     linked_page_updates.append(_form_simple_page_record(child_title))
-                    _add_child_link(title, child_title)
+                else:
+                    # a red link: the child page does not exist on the wiki yet.
+                    # Keep it in the parent's children so the replace below does
+                    # not detach a record the importer made for it (with its
+                    # spreadsheet description, years, comments); no placeholder
+                    # record is created, so it is linked only if one exists.
+                    red_child_titles.add(child_title)
+                _add_child_link(title, child_title)
 
             for link in page_links.get("internal_links", []):
                 if link.get("doc_type"):
@@ -1043,8 +1360,9 @@ class DatabaseUpdater:
         requested_page_urls = {record["url"] for record in page_records}
         linked_page_urls = {page_url_from_title(rec["title"]) for rec in linked_page_updates}
         missing_page_urls = {normalize_url(page_url_from_title(t)) for t in missing_titles}
-        all_page_titles = title_set | {record["title"] for record in page_records}
-        all_page_urls = requested_page_urls | linked_page_urls | missing_page_urls
+        red_child_urls = {page_url_from_title(t) for t in red_child_titles}
+        all_page_titles = title_set | red_child_titles | {record["title"] for record in page_records}
+        all_page_urls = requested_page_urls | linked_page_urls | missing_page_urls | red_child_urls
 
         _logger.info(f"Updater {tid}: looking up page ids {len(all_page_urls)}")
         page_id_by_url = self._db.lookup("Pages", all_page_urls)
@@ -1139,21 +1457,23 @@ class DatabaseUpdater:
 
         doc_records_changed = False
         doc_links_changed = False
-        if doc_urls:
+        if doc_link_updates:
             #_logger.info(f"doc_urls: {doc_urls}")
             doc_records = { url: form_document_record(url) for url in doc_urls }
             # this is the one legitimate path allowed to create new Document records --
             # docs discovered by scraping an owning page's outgoing links.
-            doc_records_changed = self._update_doc_records_from_records(
-                doc_records,
-                update_doc_metadata,
-                allow_create=True)
+            if doc_records:
+                doc_records_changed = self._update_doc_records_from_records(
+                    doc_records,
+                    update_doc_metadata,
+                    allow_create=True)
 
             # One lookup for all document IDs, then reuse locally.
             # Documents are keyed by canonical link, so canonicalize before lookup
             # and build a raw-url -> record_id map for use in the loop below.
             canonical_url_map = {url: record["url"] for url, record in doc_records.items()}
-            canonical_id_map = self._db.lookup("Documents", set(canonical_url_map.values()))
+            canonical_id_map = (self._db.lookup("Documents", set(canonical_url_map.values()))
+                                if canonical_url_map else {})
             doc_id_map = {url: canonical_id_map.get(canonical) for url, canonical in canonical_url_map.items()}
 
             _logger.info(f"Updater {tid}: updating document links")
@@ -1231,6 +1551,14 @@ class DatabaseUpdater:
 
             doc_link_results = _run_concurrent(tasks, max_workers=4)
 
+            # a doc the guard kept may hold curated values for the page's real file (see _propagate_kept_doc_curation)
+            pages_with_kept = {
+                page_id: (page_doc_targets[page_id][0], page_doc_targets[page_id][1], kept)
+                for page_id, kept in kept_by_page.items() if kept
+            }
+            if pages_with_kept:
+                doc_records_changed |= self._propagate_kept_doc_curation(pages_with_kept)
+
             # any document records that are linked/unlinked as a result of the process should have lookup_status
             # invalidated so that the document record fields that depend on page data are updated
             affected_doc_ids = set()
@@ -1243,7 +1571,7 @@ class DatabaseUpdater:
                 if unknown_ids:
                     unknown_recs = self._db.read("Documents", list(unknown_ids), fields="url")
                     id_to_url.update({rec["Id"]: rec["url"] for rec in unknown_recs if rec and rec.get("url")})
-                self._db.write("Documents", [
+                self._db.update("Documents", [
                     {"url": id_to_url[doc_id], "lookup_status": "invalid"}
                     for doc_id in affected_doc_ids if doc_id in id_to_url
                 ])
@@ -1339,11 +1667,24 @@ class DatabaseUpdater:
                     k not in current_rec or current_rec[k] != v
                     for k, v in record.items()
                 )
+                # an unprocessed doc (birddog-created before process_code existed,
+                # or imported from a row without a process code) enters the
+                # workflow on its next refresh; this alone is enough to write it
+                if _needs_new_process_code(current_rec, record):
+                    record["process_code"] = _NEW_PROCESS_CODE
+                    if current_rec.get("last_imported"):
+                        # its page lookups ran already; re-run them so a finding
+                        # aid becomes Bibliographical/reject instead of "new"
+                        record["lookup_status"] = "invalid"
+                    changed = True
+                # the sha1 change already makes this record "changed"
+                record.update(_content_change_fields(current_rec, record))
                 if changed:
                     record["last_birddog_update"] = timestamp
                     doc_update.append(record)
             elif allow_create:
                 record["last_birddog_update"] = timestamp
+                record["process_code"] = _NEW_PROCESS_CODE
                 # queue the new document for location inference; the
                 # LocationUpdateManager sweep picks it up from the
                 # BD:Need Locations view once its page lookups are done.
@@ -1436,7 +1777,7 @@ class DatabaseUpdater:
                         affected_doc_ids.update(self._db.get_links("Pages", "doc_links", page_id))
                 if affected_doc_ids:
                     doc_recs = self._db.read("Documents", list(affected_doc_ids), fields="url")
-                    self._db.write("Documents", [
+                    self._db.update("Documents", [
                         {"url": rec["url"], "lookup_status": "invalid"}
                         for rec in doc_recs if rec and rec.get("url")
                     ])
@@ -1459,7 +1800,7 @@ class DatabaseUpdater:
         if not candidates:
             return None
         # precedence: the page's archive (lower archive_label_priority wins,
-        # e.g. a "primary" archive beats an aggregator like TOWNS) -> the
+        # e.g. a "primary" archive beats an aggregator like Inventarium) -> the
         # deepest (most specific/leaf-most) label within that archive -> a
         # numerically-aware ("631/2" before "631/10") ordering among ties, so
         # the choice among several owning pages is deterministic rather than
@@ -1492,7 +1833,8 @@ class DatabaseUpdater:
         doc_recs, _ = self._db.scan(
             "Documents",
             view_name="BD:Need Page Lookups",
-            fields=["url", "owning_pages", "filename"],
+            fields=["url", "owning_pages", "filename", "process_code", "doc_type",
+                    "OLD_process_code", "OLD_doc_type", "location_status"],
             limit=limit,
             use_v3=True,
         )
@@ -1544,8 +1886,24 @@ class DatabaseUpdater:
                 continue
             update["filename"] = label.lstrip("/").replace("/", "-")
 
+        # finding aids (opus inventories, catalogs): judged here rather than at
+        # import or creation because the lookups see every owning page, and run
+        # again whenever a document's page links change
+        doc_by_url = {r["url"]: r for r in doc_recs}
+        did_by_url = {r["url"]: did for did, r in doc_map.items()}
+        bibliographical = 0
+        for update in updates:
+            owner_ids = owner_map.get(did_by_url.get(update["url"])) or []
+            owner_pages = [page_map[p] for p in owner_ids if p in page_map]
+            fields = bibliographical_lookup_fields(doc_by_url[update["url"]], owner_pages)
+            if fields:
+                update.update(fields)
+                bibliographical += 1
+        if bibliographical:
+            _logger.info(f"refresh_doc_lookups: {bibliographical} finding aid(s) marked Bibliographical/reject")
+
         _logger.info(f"refresh_doc_lookups: writing {len(updates)} updates")
-        return bool(self._db.write("Documents", updates))
+        return any(self._db.update("Documents", updates))
 
     def link_hash_duplicates(self, limit=200, hash_chunk_size=50):
         unchecked_recs, _ = self._db.scan(
@@ -1570,7 +1928,7 @@ class DatabaseUpdater:
                 recs, cursor = self._db.scan(
                     "Documents",
                     where=("sha1_hash", "in", chunk),
-                    fields=["url", "sha1_hash"],
+                    fields=_DUPE_GROUP_FIELDS,
                     limit=100,
                     cursor=cursor,
                 )
@@ -1581,6 +1939,8 @@ class DatabaseUpdater:
 
         unchecked_ids = {r["Id"] for r in unchecked_recs}
         groups_touched = 0
+        # url -> fields to write (see _choose_prevailing / _mark_hash_duplicate)
+        updates_by_url = {r["url"]: {"url": r["url"], "dupes_checked": True} for r in unchecked_recs}
 
         for members in members_by_hash.values():
             if len(members) < 2:
@@ -1588,10 +1948,8 @@ class DatabaseUpdater:
             if unchecked_ids.isdisjoint(members):
                 continue  # already fully linked in a prior cycle - nothing new to do
 
-            # Id order == creation order -> primary is always the first-created
-            # member, and adding later (higher-Id) members never changes it
-            member_ids = sorted(members)
-            primary_id, other_ids = member_ids[0], member_ids[1:]
+            primary_id = _choose_prevailing(members)
+            other_ids = sorted(rid for rid in members if rid != primary_id)
 
             # ensure primary -> everyone-else, and everyone-else -> primary.
             # Neither side can be skipped based on new-vs-already-checked: hash
@@ -1604,11 +1962,15 @@ class DatabaseUpdater:
             _create_links(self._db, "Documents", "duplicates", primary_id, other_ids)
             for other_id in other_ids:
                 _create_links(self._db, "Documents", "duplicate_of", other_id, [primary_id])
+                other = members[other_id]
+                fields = _mark_hash_duplicate(other, members[primary_id])
+                if fields:
+                    updates_by_url.setdefault(other["url"], {"url": other["url"]}).update(fields)
             groups_touched += 1
 
-        updates = [{"url": r["url"], "dupes_checked": True} for r in unchecked_recs]
+        updates = list(updates_by_url.values())
         _logger.info(f"link_hash_duplicates: checked {len(updates)} docs, {groups_touched} groups touched")
-        return bool(self._db.write("Documents", updates))
+        return any(self._db.update("Documents", updates))
 
 class DatabaseUpdateManager(TaskManager):
     _BATCH_SIZE = 20
@@ -1927,6 +2289,8 @@ class DatabaseUpdateManager(TaskManager):
             )
 
         page_titles = [_normalize_title(title) for title in page_titles]
+        # don't queue tasks for page trees that update_page_records() would skip
+        page_titles = [title for title in page_titles if not db_excluded(title)]
         total = len(page_titles)
         if total <= 0:
             return None

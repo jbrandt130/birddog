@@ -161,13 +161,13 @@ class TestDatabase(unittest.TestCase):
         self.assertTrue(expected_titles.issubset(read_titles))
 
         # -----------------------
-        # 4) batch write: Documents (with multiselect doc_type as list)
+        # 4) batch write: Documents (with multiselect OLD_doc_type as list)
         # -----------------------
         batch_docs = [
             {
                 "url": self._mk_doc_link(i),
                 "title": f"test {self._run_suffix} doc_{i}",
-                "doc_type": ["O", "C", "L", "V"],
+                "OLD_doc_type": ["O", "C", "L", "V"],
             }
             for i in range(5)
         ]
@@ -270,6 +270,68 @@ class TestDatabase(unittest.TestCase):
         owning_links2 = self.db.get_links("Documents", "owning_pages", first_doc_id)
         self.assertNotIn(parent_id, owning_links2)
 
+
+    def test_set_links_replaces_link_sets_in_bulk(self):
+        pages = [{"title": self._mk_page_title(f"sl_{i}"), "url": self._mk_page_url(f"sl_{i}")}
+                 for i in range(3)]
+        pids = self.db.write("Pages", pages)
+        self.created_page_ids.extend(pids)
+        docs = [{"url": self._mk_doc_link(100 + i)} for i in range(30)]
+        dids = self.db.write("Documents", docs)
+        self.created_doc_ids.extend(dids)
+
+        # more than 25 targets (v3 reads cap nested lists there) and a repeat
+        self.db.set_links("Pages", "doc_links", {pids[0]: dids[:28] + [dids[0]], pids[1]: [dids[28]]})
+        self.assertEqual(sorted(self.db.get_links("Pages", "doc_links", pids[0])), sorted(dids[:28]))
+        self.assertEqual(self.db.get_links("Pages", "doc_links", pids[1]), [dids[28]])
+        self.assertEqual(self.db.get_links("Documents", "owning_pages", dids[28]), [pids[1]])
+
+        # it replaces: pids[1] loses dids[28]; pids[0] is untouched
+        self.db.set_links("Pages", "doc_links", {pids[1]: [dids[29]]})
+        self.assertEqual(self.db.get_links("Pages", "doc_links", pids[1]), [dids[29]])
+        self.assertEqual(len(self.db.get_links("Pages", "doc_links", pids[0])), 28)
+
+        # pages with and without links can be told apart in one query
+        from birddog.abstract_database import And
+        recs, _ = self.db.scan("Pages", limit=10, fields=["Id"],
+                               where=And(("Id", "in", pids), ("doc_links", "notblank", None)))
+        self.assertEqual(sorted(r["Id"] for r in recs), sorted(pids[:2]))
+
+        with self.assertRaises(InvalidFieldName):
+            self.db.set_links("Pages", "no_such_field", {pids[2]: [dids[0]]})
+
+    def test_importer_linking_keeps_existing_links(self):
+        """link_pages_to_docs against the real backend, with a mix of pages:
+        A already has a doc link and gets two more (one of them a doc that
+        another page also owns); B and C are new. Nothing that existed may be
+        dropped, on either side of the relation."""
+        from birddog.database_importer import link_pages_to_docs
+        pages = [{"title": self._mk_page_title(f"mx_{n}"), "url": self._mk_page_url(f"mx_{n}")}
+                 for n in "ABCD"]
+        a, b, c, d = self.db.write("Pages", pages)
+        self.created_page_ids.extend([a, b, c, d])
+        docs = [{"url": self._mk_doc_link(200 + i)} for i in range(6)]
+        d0, d1, d2, d3, d4, d5 = self.db.write("Documents", docs)
+        self.created_doc_ids.extend([d0, d1, d2, d3, d4, d5])
+
+        self.db.create_links("Pages", "doc_links", a, [d0])      # A's existing link
+        self.db.create_links("Pages", "doc_links", d, [d3])      # D owns d3, not in this import
+
+        link_pages_to_docs(self.db, {a: [d1, d3], b: [d2, d3], c: [d4, d5, d4]})
+
+        links = lambda p: sorted(self.db.get_links("Pages", "doc_links", p))
+        self.assertEqual(links(a), sorted([d0, d1, d3]))   # added to, d0 kept
+        self.assertEqual(links(b), sorted([d2, d3]))
+        self.assertEqual(links(c), sorted([d4, d5]))
+        self.assertEqual(links(d), [d3])                    # untouched
+        self.assertEqual(sorted(self.db.get_links("Documents", "owning_pages", d3)), sorted([a, b, d]))
+        self.assertEqual(self.db.get_links("Documents", "owning_pages", d0), [a])
+
+        # running it again changes nothing (every page now has links: one-at-a-time path)
+        link_pages_to_docs(self.db, {a: [d1, d3], b: [d2, d3], c: [d4, d5]})
+        self.assertEqual(links(a), sorted([d0, d1, d3]))
+        self.assertEqual(links(b), sorted([d2, d3]))
+        self.assertEqual(links(c), sorted([d4, d5]))
 
     def test_parallel_read_correctness(self):
         """
@@ -766,6 +828,72 @@ class TestDatabase(unittest.TestCase):
         with self.assertRaises(InvalidTableName):
             self.db.count("No Such Table")
 
+    def test_update_changes_existing_and_never_creates(self):
+        live, = self._mk_pages(["upd live"])
+        missing_url = self._mk_page_url("upd never existed")
+        before = self.db.count("Pages")
+
+        result = self.db.update("Pages", [
+            {"url": self._mk_page_url("upd live"), "description": "updated"},
+            {"url": missing_url, "description": "should not exist"},
+        ])
+
+        self.assertEqual(result, [live, None])
+        self.assertEqual(self.db.read("Pages", live)["description"], "updated")
+        self.assertIsNone(self.db.lookup("Pages", missing_url))
+        self.assertEqual(self.db.count("Pages"), before)
+        self.assertIsNone(self.db.update("Pages", {"url": missing_url, "description": "x"}))
+
+    def _stale_lookup(self, stale):
+        """lookup() that still reports keys in stale (key -> old Id) after
+        their records were deleted: the window between lookup and PATCH."""
+        real_lookup = self.db.lookup
+
+        def lookup(table_name, key_set):
+            result = real_lookup(table_name, key_set)
+            if isinstance(key_set, set):
+                result.update({k: v for k, v in stale.items() if k in key_set})
+            return result
+        return patch.object(self.db, "lookup", side_effect=lookup)
+
+    def test_update_skips_record_deleted_after_lookup(self):
+        """
+        NocoDB rejects a whole bulk PATCH if any Id in it is missing. update()
+        must still update the records that exist and skip the deleted one.
+        """
+        gone, live = self._mk_pages(["upd gone", "upd live2"])
+        gone_url, live_url = self._mk_page_url("upd gone"), self._mk_page_url("upd live2")
+        self.db.delete("Pages", gone)
+        before = self.db.count("Pages")
+
+        with self._stale_lookup({gone_url: gone}):
+            result = self.db.update("Pages", [
+                {"url": gone_url, "description": "late"},
+                {"url": live_url, "description": "updated"},
+            ])
+
+        self.assertEqual(result, [None, live])
+        self.assertEqual(self.db.read("Pages", live)["description"], "updated")
+        self.assertIsNone(self.db.lookup("Pages", gone_url))
+        self.assertEqual(self.db.count("Pages"), before)
+
+    def test_write_skips_record_deleted_after_lookup(self):
+        """write() updates existing records the same way, so it gets the same
+        narrowing: the deleted record is skipped (Id None), not recreated."""
+        gone, live = self._mk_pages(["wr gone", "wr live"])
+        gone_url, live_url = self._mk_page_url("wr gone"), self._mk_page_url("wr live")
+        self.db.delete("Pages", gone)
+
+        with self._stale_lookup({gone_url: gone}):
+            result = self.db.write("Pages", [
+                {"url": gone_url, "description": "late"},
+                {"url": live_url, "description": "updated"},
+            ])
+
+        self.assertEqual(result, [None, live])
+        self.assertEqual(self.db.read("Pages", live)["description"], "updated")
+        self.assertIsNone(self.db.lookup("Pages", gone_url))
+
     def test_delete_skips_already_deleted_records(self):
         """
         NocoDB rejects a whole bulk DELETE if any id in it is missing. delete()
@@ -810,3 +938,131 @@ class TestDatabase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestJsonFieldType(unittest.TestCase):
+    """Pure encode/normalize checks for the "json" Schema field type."""
+
+    _SCHEMA = {"fields": {"doc_preferences": {"type": "json"}, "name": {"type": "text"}}}
+
+    def test_encode_dumps_objects_and_keeps_none(self):
+        from birddog.nocodb_database import _encode_record
+        encoded = _encode_record(self._SCHEMA, {"doc_preferences": {"columns": ["label"]}, "name": "x"})
+        self.assertEqual(encoded, {"doc_preferences": '{"columns": ["label"]}', "name": "x"})
+        self.assertIsNone(_encode_record(self._SCHEMA, {"doc_preferences": None})["doc_preferences"])
+
+    def test_encode_rejects_non_objects(self):
+        from birddog.nocodb_database import _encode_record
+        with self.assertRaises(InvalidFieldValue):
+            _encode_record(self._SCHEMA, {"doc_preferences": "not an object"})
+
+    def test_normalize_accepts_objects_text_and_blank(self):
+        from birddog.nocodb_database import _normalize_record
+        for stored, expected in (({"a": 1}, {"a": 1}), ('{"a": 1}', {"a": 1}), ("", None), (None, None)):
+            record = {"doc_preferences": stored}
+            _normalize_record(self._SCHEMA, record)
+            self.assertEqual(record["doc_preferences"], expected)
+
+
+class TestWhereEncoding(unittest.TestCase):
+    """Pure checks of filter/sort encoding for NocoDB (no network)."""
+
+    def setUp(self):
+        from birddog.nocodb_database import NocoDBDatabase
+        db = NocoDBDatabase.__new__(NocoDBDatabase)
+        db._table_id_map = {"T": "t1"}
+        db._field_id_map = {"T": {"label": "cL", "anomaly": "cA", "code": "cC",
+                                  "Id": "cI", "UpdatedAt": "cU"}}
+        db._schema = {"T": {"fields": {"label": {"type": "text"},
+                                       "anomaly": {"type": "bool"},
+                                       "code": {"type": "single_select"}}}}
+        self.db = db
+
+    def enc(self, where):
+        return self.db._encode_where_spec("T", where)
+
+    def test_single_condition_unchanged(self):
+        self.assertEqual(self.enc(("label", "eq", "A/1")), "(cL,eq,A/1)")
+        self.assertEqual(self.enc(("code", "in", ["x", "y"])), "(cC,in,x,y)")
+        self.assertEqual(self.enc(("code", "is", None)), "(cC,is,null)")
+        self.assertEqual(self.enc(("Id", "gt", 5)), "(cI,gt,5)")
+
+    def test_values_keep_commas_and_parens(self):
+        self.assertEqual(self.enc(("label", "eq", "a,b_(1923)")), "(cL,eq,a,b_(1923))")
+
+    def test_new_ops(self):
+        self.assertEqual(self.enc(("label", "startswith", "A/1/")), "(cL,gte,A/1/)~and(cL,lt,A/10)")
+        # LIKE wildcards are plain characters in a range
+        self.assertEqual(self.enc(("label", "startswith", "A_%")), "(cL,gte,A_%)~and(cL,lt,A_&)")
+        self.assertEqual(self.enc(("code", "blank", None)), "(cC,blank)")
+        self.assertEqual(self.enc(("code", "notblank", None)), "(cC,notblank)")
+
+    def test_bool_eq_maps_to_checked(self):
+        self.assertEqual(self.enc(("anomaly", "eq", False)), "(cA,notchecked)")
+        self.assertEqual(self.enc(("anomaly", "eq", True)), "(cA,checked)")
+        self.assertEqual(self.enc(("anomaly", "neq", True)), "(cA,notchecked)")
+        # non-bool field: plain eq
+        self.assertEqual(self.enc(("code", "eq", False)), "(cC,eq,false)")
+
+    def test_groups_nest(self):
+        from birddog.abstract_database import And, Or
+        where = And(Or(("label", "eq", "A/1"), ("label", "startswith", "A/1/")),
+                    ("anomaly", "eq", False))
+        self.assertEqual(self.enc(where),
+                         "((cL,eq,A/1)~or((cL,gte,A/1/)~and(cL,lt,A/10)))~and(cA,notchecked)")
+        self.assertEqual(self.enc(And(("label", "eq", "x"))), "(cL,eq,x)")
+        self.assertEqual(self.enc(Or(And(("label", "eq", "x")), ("code", "blank", None))),
+                         "(cL,eq,x)~or(cC,blank)")
+
+    def test_adjacent_groups_get_a_spacer(self):
+        # NocoDB rejects (a~or b)~and(c~or d); a neutral condition between works
+        from birddog.abstract_database import And, Or
+        g1 = Or(("code", "eq", "x"), ("code", "eq", "y"))
+        g2 = Or(("label", "eq", "P"), ("label", "startswith", "P/"))
+        self.assertEqual(self.enc(And(g1, g2)),
+                         "((cC,eq,x)~or(cC,eq,y))~and(cI,notblank)~and((cL,eq,P)~or((cL,gte,P/)~and(cL,lt,P0)))")
+        self.assertEqual(self.enc(Or(And(("code", "eq", "x"), ("label", "eq", "P")),
+                                     And(("code", "eq", "y"), ("label", "eq", "Q")))),
+                         "((cC,eq,x)~and(cL,eq,P))~or(cI,blank)~or((cC,eq,y)~and(cL,eq,Q))")
+        # a plain condition between groups already separates them
+        self.assertEqual(self.enc(And(g1, ("anomaly", "eq", False), g2)),
+                         "((cC,eq,x)~or(cC,eq,y))~and(cA,notchecked)~and((cL,eq,P)~or((cL,gte,P/)~and(cL,lt,P0)))")
+
+    def test_groups_compare_by_value(self):
+        from birddog.abstract_database import And, Or
+        self.assertEqual(And(("a", "eq", 1)), And(("a", "eq", 1)))
+        self.assertNotEqual(And(("a", "eq", 1)), Or(("a", "eq", 1)))
+
+    def test_rejected_filters(self):
+        from birddog.abstract_database import And
+        bad = [
+            ("label", "like", "x"),                 # unknown op
+            ("label", "eq"),                        # not a 3-tuple
+            ["label", "eq", "x"],                   # list, not tuple
+            ("label", "blank", "x"),                # blank takes None
+            ("label", "in", "x"),                   # in needs a list
+            ("label", "is", "x"),                   # is takes None/True/False
+            ("label", "startswith", ""),            # no prefix to bound
+            ("label", "eq", "a~orb"),               # NocoDB group syntax
+            ("code", "in", ["a,b"]),                # comma inside an in item
+            ("label", "eq", None),                  # use blank / is
+        ]
+        for where in bad:
+            with self.subTest(where=where), self.assertRaises(ValueError):
+                self.enc(where)
+        with self.assertRaises(ValueError):
+            And()
+        with self.assertRaises(ValueError):
+            And(("label", "eq", "x"), "label")
+        with self.assertRaises(InvalidFieldName):
+            self.enc(("nope", "eq", "x"))
+
+    def test_sort_keys(self):
+        enc = lambda s: self.db._encode_sort_spec("T", s)
+        self.assertEqual(enc("label"), "cL")
+        self.assertEqual(enc(("label", False)), "-cL")
+        self.assertEqual(enc(["label", True]), "cL")       # legacy single-key list
+        self.assertEqual(enc([("UpdatedAt", False), ("Id", True)]), "-cU,cI")
+        self.assertEqual(enc(["label", "Id"]), "cL,cI")
+        with self.assertRaises(ValueError):
+            enc([])

@@ -1,6 +1,3 @@
-# (c) 2025 Jonathan Brandt
-# Licensed under the MIT License. See LICENSE file in the project root.
-
 """
 Hermetic unit tests for birddog.ftp.FTPSiteManager.
 
@@ -828,6 +825,16 @@ class _MatchDB:
         for rec in records:
             src[rec[key]].update(rec)
         return [src[rec[key]]["Id"] for rec in records]
+
+    def update(self, table, records):
+        # update-only: keys with no record are skipped
+        if isinstance(records, dict):
+            records = [records]
+        src = self.docs if table == ftp._DOC_TABLE else self.ftp
+        key = "url" if table == ftp._DOC_TABLE else "path"
+        present = [rec for rec in records if rec[key] in src]
+        self.write(table, present)
+        return [src[rec[key]]["Id"] if rec[key] in src else None for rec in records]
 
     # -- links (symmetric m:m) --
     def get_links(self, table, field, rec_id):

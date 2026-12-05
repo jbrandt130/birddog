@@ -15,6 +15,19 @@ TEST_NAME = "Birddog Test User"
 TEST_PASSWORD = "correct horse battery staple"
 
 
+def _set_site_admin(user, is_admin):
+    """Give a MagicMock user real privilege answers (a bare MagicMock would
+    answer every has_privilege() call with a truthy mock)."""
+    user.site_admin = is_admin
+    user.privileges = frozenset({"site_admin"}) if is_admin else frozenset()
+    user.has_privilege = lambda p: p in user.privileges
+    return user
+
+
+def _mock_user(is_admin, **kwargs):
+    return _set_site_admin(MagicMock(**kwargs), is_admin)
+
+
 class _RuntimeStub:
     def __init__(self, state="running"):
         self.state = state
@@ -44,6 +57,10 @@ class _UserStub:
 
     # used by Users.create
     def save(self):
+        return None
+
+    # used by /, /login and /signup
+    def start_session(self):
         return None
 
     # used by / (home) and /preference/<key>
@@ -164,6 +181,17 @@ class TestServiceRoutes(unittest.TestCase):
     def _login_session(self):
         with self.client.session_transaction() as sess:
             sess["user"] = {"email": TEST_EMAIL, "name": TEST_NAME}
+
+    def test_requests_are_interactive_for_the_throttle(self):
+        from birddog import fetch
+        seen = []
+        def view():
+            seen.append(fetch.is_interactive())
+            return "ok"
+        with patch.dict(app.view_functions, {"metrics_dashboard": view}):
+            self.assertEqual(self.client.get("/metrics").status_code, 200)
+        self.assertEqual(seen, [True])
+        self.assertFalse(fetch.is_interactive())
 
     def test_get_current_user_error_paths(self):
         # No session
@@ -618,7 +646,7 @@ class TestWatchlistAndResolveRoutes(unittest.TestCase):
 
     def test_archives_post_updates_matching_title(self):
         user = self._mock_user()
-        user.role = 'admin'
+        _set_site_admin(user, True)
         with patch("birddog.service.archive_root_label", return_value="DALO") as mock_label, \
              patch("birddog.service.update_archive_root") as mock_update, \
              patch("birddog.service.all_archive_roots", return_value=[]):
@@ -629,7 +657,7 @@ class TestWatchlistAndResolveRoutes(unittest.TestCase):
 
     def test_archives_post_accepts_array_payload(self):
         user = self._mock_user()
-        user.role = 'admin'
+        _set_site_admin(user, True)
         with patch("birddog.service.archive_root_label", return_value="DALO"), \
              patch("birddog.service.update_archive_root") as mock_update, \
              patch("birddog.service.all_archive_roots", return_value=[]):
@@ -642,7 +670,7 @@ class TestWatchlistAndResolveRoutes(unittest.TestCase):
 
     def test_archives_post_rejects_unknown_title(self):
         user = self._mock_user()
-        user.role = 'admin'
+        _set_site_admin(user, True)
         with patch("birddog.service.archive_root_label", return_value=None), \
              patch("birddog.service.update_archive_root") as mock_update:
             resp = self.client.post("/archives", json={"title": "Архів:НеІснує", "label": "X", "description": "Y"})
@@ -652,7 +680,7 @@ class TestWatchlistAndResolveRoutes(unittest.TestCase):
 
     def test_archives_post_forbidden_for_non_admin(self):
         user = self._mock_user()
-        user.role = 'user'
+        _set_site_admin(user, False)
         with patch("birddog.service.update_archive_root") as mock_update:
             resp = self.client.post("/archives", json={"title": "Архів:ДАЛО", "label": "X", "description": "Y"})
         self.assertEqual(resp.status_code, 403)
@@ -670,7 +698,7 @@ class TestDatabaseUpdateRoute(unittest.TestCase):
         service.runtime.database_update_enabled = True
         service.runtime.active_database_updates = {}
         service.users = MagicMock()
-        service.users.lookup.return_value = MagicMock(email=TEST_EMAIL)
+        service.users.lookup.return_value = _mock_user(True, email=TEST_EMAIL)
 
         self.client = app.test_client()
         with self.client.session_transaction() as sess:
@@ -692,6 +720,142 @@ class TestDatabaseUpdateRoute(unittest.TestCase):
         resp = self.client.get("/database_update?title=T&update_locations=1")
         self.assertEqual(resp.status_code, 400)
 
+    def test_non_admin_is_forbidden(self):
+        service.users.lookup.return_value = _mock_user(False, email=TEST_EMAIL)
+        resp = self.client.get("/database_update?title=T")
+        self.assertEqual(resp.status_code, 403)
+        service.runtime.update_to_database.assert_not_called()
+
+
+class TestAdminNavLinks(unittest.TestCase):
+    """
+    Logs / Usage / DB Status nav links render only for admin users.
+    Renders the real index.html (no render_template patch).
+    """
+    ADMIN_HREFS = ('href="/logs"', 'href="/service_usage"', 'href="/database_status"')
+
+    def setUp(self):
+        app.config["TESTING"] = True
+        app.secret_key = "test_secret"
+        service.serializer = URLSafeTimedSerializer(app.secret_key)
+        service.runtime = MagicMock(state="running", database_update_enabled=False)
+        service.users = MagicMock()
+        self.client = app.test_client()
+        with self.client.session_transaction() as sess:
+            sess["user"] = {"email": TEST_EMAIL, "name": TEST_NAME}
+
+    def _home_html(self, role):
+        user = _mock_user(role == "admin")
+        user.get_preference.return_value = None
+        user.get_watchlist.return_value = []
+        service.users.lookup.return_value = user
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        return resp.get_data(as_text=True)
+
+    def test_admin_sees_admin_links(self):
+        html = self._home_html("admin")
+        for href in self.ADMIN_HREFS:
+            self.assertIn(href, html)
+
+    def test_non_admin_does_not_see_admin_links(self):
+        html = self._home_html("user")
+        for href in self.ADMIN_HREFS:
+            self.assertNotIn(href, html)
+        # the rest of the logged-in nav is still there
+        self.assertIn('id="nav-profile-tab"', html)
+        self.assertIn('id="nav-help-tab"', html)
+
+    def test_nav_ids_are_unique(self):
+        html = self._home_html("admin")
+        self.assertEqual(html.count('id="nav-profile-tab"'), 1)
+
+
+class TestAdminRoutes(unittest.TestCase):
+    """
+    /logs, /log, /service_usage and /database_status are admin only on the
+    server too, not just hidden from the nav.
+    """
+    ADMIN_ROUTES = ("/logs", "/log", "/service_usage", "/database_status")
+
+    def setUp(self):
+        app.config["TESTING"] = True
+        app.secret_key = "test_secret"
+        service.serializer = URLSafeTimedSerializer(app.secret_key)
+        service.runtime = MagicMock(state="running")
+        service.users = MagicMock()
+        self.client = app.test_client()
+
+    def _login(self, role):
+        user = _mock_user(role == "admin")
+        service.users.lookup.return_value = user
+        with self.client.session_transaction() as sess:
+            sess["user"] = {"email": TEST_EMAIL, "name": TEST_NAME}
+
+    def test_non_admin_is_forbidden(self):
+        self._login("user")
+        for route in self.ADMIN_ROUTES:
+            with self.subTest(route=route):
+                self.assertEqual(self.client.get(route).status_code, 403)
+
+    def test_logged_out_is_rejected(self):
+        for route in self.ADMIN_ROUTES:
+            with self.subTest(route=route):
+                self.assertNotEqual(self.client.get(route).status_code, 200)
+
+    def test_newly_site_admin_only_routes(self):
+        # these only needed a sign-in before privileges
+        self._login("user")
+        self.assertEqual(self.client.post("/database_cancel_task?task=T").status_code, 403)
+        self.assertEqual(self.client.get("/metrics").status_code, 403)
+        service.runtime.cancel_update.assert_not_called()
+        self._login("admin")
+        self.assertEqual(self.client.post("/database_cancel_task?task=T").status_code, 200)
+        service.runtime.cancel_update.assert_called_once_with("T")
+
+    def test_session_start_on_page_load(self):
+        user = self._login("user") or service.users.lookup.return_value
+        user.get_preference.return_value = None
+        user.get_watchlist.return_value = []
+        with patch("birddog.service.render_template", return_value="ok") as render:
+            self.assertEqual(self.client.get("/").status_code, 200)
+        user.start_session.assert_called_once_with()
+        session_user = render.call_args.kwargs["user"]
+        self.assertIs(session_user["site_admin"], False)
+        self.assertEqual(session_user["privileges"], [])
+
+    def test_tabs_and_landing_by_privilege(self):
+        # (site_admin, privileges, database configured) ->
+        #   (watch tabs, Documents tab, landing tab)
+        cases = [
+            (False, set(), False, (False, False, "browse")),
+            (False, {"doc_check"}, True, (False, True, "documents")),
+            (False, {"doc_check"}, False, (False, False, "browse")),
+            (False, {"doc_admin"}, True, (True, True, "alerts")),
+            (True, set(), False, (True, False, "alerts")),
+        ]
+        for site_admin, privs, has_db, expected in cases:
+            with self.subTest(site_admin=site_admin, privs=privs, has_db=has_db):
+                self._login("admin" if site_admin else "user")
+                user = service.users.lookup.return_value
+                user.privileges = frozenset(privs | ({"site_admin"} if site_admin else set()))
+                user.get_preference.return_value = None
+                user.get_watchlist.return_value = ["a watch"]
+                service.runtime.database = MagicMock() if has_db else None
+                with patch("birddog.service.render_template", return_value="ok") as render:
+                    self.assertEqual(self.client.get("/").status_code, 200)
+                kw = render.call_args.kwargs
+                self.assertEqual((kw["watch_tabs"], kw["documents_tab"], kw["landing_tab"]), expected)
+
+    def test_admin_is_allowed(self):
+        self._login("admin")
+        with patch("birddog.service.render_template", return_value="ok"), \
+             patch("birddog.service.get_log_buffer") as mock_buffer:
+            mock_buffer.return_value.get_logs.return_value = []
+            for route in ("/logs", "/log", "/database_status"):
+                with self.subTest(route=route):
+                    self.assertEqual(self.client.get(route).status_code, 200)
+
 
 class TestPageDataNoEarlierVersion(unittest.TestCase):
     """
@@ -712,7 +876,7 @@ class TestPageDataNoEarlierVersion(unittest.TestCase):
         with self.client.session_transaction() as sess:
             sess["user"] = {"email": TEST_EMAIL, "name": TEST_NAME}
         user = MagicMock()
-        user.role = "user"
+        _set_site_admin(user, False)
         service.users.lookup.return_value = user
 
     def _fake_page(self, page_dict):
@@ -760,3 +924,105 @@ class TestPageDataNoEarlierVersion(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDocumentsRoutes(unittest.TestCase):
+    """/documents routes: request parsing and error -> status mapping."""
+
+    def setUp(self):
+        app.config["TESTING"] = True
+        app.secret_key = "test_secret"
+        service.runtime = _RuntimeStub(state="running")
+        service.users = MagicMock()
+        user = MagicMock()
+        user.email = TEST_EMAIL
+        user.privileges = frozenset({"doc_check"})
+        service.users.lookup.return_value = user
+        self.client = app.test_client()
+        with self.client.session_transaction() as sess:
+            sess["user"] = {"email": TEST_EMAIL, "name": TEST_NAME}
+
+    def test_no_database_is_503(self):
+        resp = self.client.get("/documents")
+        self.assertEqual(resp.status_code, 503)
+
+    def test_list_passes_parsed_args(self):
+        service.runtime.database = MagicMock()
+        with patch("birddog.service.documents.list_documents",
+                   return_value={"documents": [], "next_cursor": None, "total": 0}) as op:
+            resp = self.client.get("/documents?process_code=check&prefix=A/1&sort=last_updated&dir=desc&cursor=100")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()["process_codes"], ["check"])
+        kw = op.call_args.kwargs
+        self.assertEqual((kw["process_code"], kw["label_prefix"], kw["sort"], kw["ascending"], kw["cursor"]),
+                         ("check", "A/1", "last_updated", False, "100"))
+        self.assertIsNone(kw["with_total"])
+
+    def test_list_blank_code(self):
+        service.runtime.database = MagicMock()
+        with patch("birddog.service.documents.list_documents", return_value={}) as op:
+            self.client.get("/documents?process_code=(blank)")
+        self.assertEqual(op.call_args.kwargs["process_code"], "")
+
+    def test_errors_map_to_statuses(self):
+        from birddog import documents
+        from birddog.abstract_database import FailedIO, InvalidFieldValue
+        service.runtime.database = MagicMock()
+        for err, status in ((documents.DocumentAccessError("x"), 403),
+                            (documents.DocumentNotFound("x"), 404),
+                            (documents.DocumentError("x"), 400),
+                            (InvalidFieldValue("doc_type", "Nope"), 400),
+                            (FailedIO("down"), 503)):
+            with self.subTest(err=err), patch("birddog.service.documents.update_documents", side_effect=err):
+                resp = self.client.post("/documents", json={"ids": [1], "action": "review"})
+                self.assertEqual(resp.status_code, status)
+
+    def test_post_requires_object(self):
+        service.runtime.database = MagicMock()
+        self.assertEqual(self.client.post("/documents", json=[1]).status_code, 400)
+
+    def test_real_rules_deny_unprivileged(self):
+        service.runtime.database = MagicMock()
+        service.users.lookup.return_value.privileges = frozenset()
+        self.assertEqual(self.client.get("/documents").status_code, 403)
+        self.assertEqual(self.client.get("/documents/5").status_code, 403)
+
+
+class TestHelpRoute(unittest.TestCase):
+    def setUp(self):
+        app.config["TESTING"] = True
+        app.secret_key = "test_secret"
+        service.runtime = _RuntimeStub(state="running")
+        service.runtime.database = None     # no Documents tab
+        service.users = MagicMock()
+        self.client = app.test_client()
+
+    def _login(self, user):
+        service.users.lookup.return_value = user
+        with self.client.session_transaction() as sess:
+            sess["user"] = {"email": TEST_EMAIL, "name": TEST_NAME}
+
+    def test_requires_login(self):
+        self.assertEqual(self.client.get("/help").status_code, 404)
+
+    def test_plain_user_sees_public_pages_only(self):
+        self._login(_mock_user(False))
+        resp = self.client.get("/help")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(body["name"], "README")
+        self.assertEqual([p["name"] for p in body["pages"]], ["README", "getting-started", "browse"])
+        self.assertEqual(self.client.get("/help/admin").status_code, 404)
+        self.assertEqual(self.client.get("/help/watchlists").status_code, 404)
+
+    def test_site_admin_sees_admin_and_watchlists(self):
+        self._login(_mock_user(True))
+        names = [p["name"] for p in self.client.get("/help").get_json()["pages"]]
+        self.assertIn("admin", names)
+        self.assertIn("watchlists", names)
+        self.assertNotIn("documents", names)     # no database, so no Documents tab
+        self.assertEqual(self.client.get("/help/admin").status_code, 200)
+
+    def test_unknown_page(self):
+        self._login(_mock_user(True))
+        self.assertEqual(self.client.get("/help/nope").status_code, 404)

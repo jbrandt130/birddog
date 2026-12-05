@@ -5,7 +5,7 @@
 .gitignore
 .python-version
 LICENSE
-README.md
+/README.md
 .cache
 doc
 notebooks

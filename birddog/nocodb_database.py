@@ -1,6 +1,3 @@
-# (c) 2025 Jonathan Brandt
-# Licensed under the MIT License. See LICENSE file in the project root.
-
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -26,6 +23,9 @@ from birddog.abstract_database import (
     InvalidTableName,
     InvalidViewName,
     MissingKey,
+    And,
+    Or,
+    validate_where,
     )
 from birddog.fetch import fetch_url, make_session
 from birddog.utility import json_size
@@ -76,9 +76,15 @@ _NOCODB_BASE_ID               = _NOCODB_CONFIG["base_id"]
 _NOCODB_API_DELAY             = _NOCODB_CONFIG["api_delay"]
 _NOCODB_BATCH_SIZE            = _NOCODB_CONFIG["batch_size"]
 _NOCODB_EDIT_LINK_BATCH_SIZE  = _NOCODB_CONFIG["edit_link_batch_size"]
+# records per v3 write request: NocoDB refuses more ("Maximum 10 entities
+# are allowed per request", ERR_MAX_PAYLOAD_LIMIT_EXCEEDED)
+_NOCODB_V3_WRITE_BATCH_SIZE   = 10
 # max target ids per filtered get_links() request -- keeps the "Id in (...)" filter
 # comfortably inside URL length limits and within one 100-row page of results
 _GET_LINKS_TARGET_CHUNK_SIZE = 100
+# per-request timeout for NocoDB calls; longer than fetch.REQUEST_TIMEOUT because
+# NocoDB Cloud can be slow on large batch writes (e.g. big spreadsheet imports)
+_NOCODB_TIMEOUT = 30  # seconds
 _logger.info(f"Using {_NOCODB_ENV_NAME} nocodb api: {_NOCODB_HOST}")
 
 _WRITE_CHUNK_SIZE               = 500       # max records per reservation window
@@ -155,6 +161,7 @@ _field_validator = {
     "number": lambda value, spec: isinstance(value, (int, float)),
     "single_select": _validate_single_select,
     "multi_select": _validate_multi_select,
+    "json": lambda value, spec: isinstance(value, (dict, list)),
 }
 
 def _coerce_bool(value):
@@ -199,10 +206,23 @@ def _normalize_date(key, value):
     except ValueError:
         raise InvalidFieldValue(key, value)
 
+def _normalize_json(key, value):
+    # NocoDB returns JSON columns as objects, but SQLite-backed bases can hand
+    # back the stored text instead
+    if isinstance(value, str):
+        if not value.strip():
+            return None
+        try:
+            return json.loads(value)
+        except ValueError:
+            raise InvalidFieldValue(key, value)
+    return value
+
 _field_normalizer = {
     "multi_select": _normalize_multiselect,
     "bool": _normalize_bool,
     "date": _normalize_date,
+    "json": _normalize_json,
 }
 
 def _normalize_record(table_schema, record):
@@ -225,9 +245,13 @@ def _encode_multiselect(value):
     encoded_value = ",".join(value) if value else None
     return encoded_value
 
+def _encode_json(value):
+    return None if value is None else json.dumps(value)
+
 _field_encoder = {
     "date": _encode_date,
     "multi_select": _encode_multiselect,
+    "json": _encode_json,
 }
 
 def _encode_record(table_schema, record):
@@ -625,6 +649,7 @@ class NocoDBDatabase(Database):
                 method=method,
                 session=self._session,
                 headers=getattr(self._session, "headers", None),
+                timeout=_NOCODB_TIMEOUT,
                 retry_read_timeout=retry_read_timeout,
             )
 
@@ -736,37 +761,110 @@ class NocoDBDatabase(Database):
             field_spec["values"] = values
         return schema
 
+    def _schema_field_type(self, table_name, field_name):
+        fields = ((self._schema or {}).get(table_name) or {}).get("fields") or {}
+        return (fields.get(field_name) or {}).get("type")
+
     def _encode_where_spec(self, table_name, where_spec):
-        field_name, operator, value = where_spec
+        """
+        Encode a filter (see abstract_database WHERE_OPS) as a NocoDB v2
+        where string. Values may contain commas and balanced parentheses;
+        ValueError is raised for values NocoDB cannot express: "~" anywhere,
+        commas inside "in" items, and an empty startswith prefix.
+        """
+        validate_where(where_spec)
+        return self._encode_where(table_name, where_spec)[0]
+
+    def _encode_where(self, table_name, where_spec):
+        """Return (encoded string, True if it joins several conditions)."""
+        if isinstance(where_spec, (And, Or)):
+            # NocoDB (2026.10) answers "Invalid filter format" when two
+            # parenthesized groups are adjacent, e.g. (a~or b)~and(c~or d),
+            # but accepts them with a plain condition in between. So put a
+            # neutral condition there: always true for ~and, never for ~or.
+            id_field = self._field_id(table_name, "Id")
+            spacer = f"({id_field},{'notblank' if where_spec.op == 'and' else 'blank'})"
+            parts = []
+            previous_group = False
+            for condition in where_spec.conditions:
+                text, compound = self._encode_where(table_name, condition)
+                if compound and previous_group:
+                    parts.append(spacer)
+                parts.append(f"({text})" if compound else text)
+                previous_group = compound
+            return f"~{where_spec.op}".join(parts), len(parts) > 1
+        if where_spec[1].lower() == "startswith":
+            return self._encode_startswith(table_name, where_spec), True
+        return self._encode_where_condition(table_name, where_spec), False
+
+    def _encode_startswith(self, table_name, condition):
+        """
+        A prefix match as a text range: prefix <= value < prefix with its
+        last character incremented. Not LIKE "prefix%": NocoDB Cloud
+        (2026-11) escapes a "%" in a like value, so that matches nothing
+        there, and a like value without "%" means "contains".
+        """
+        field_name, _, prefix = condition
+        prefix = self._encode_where_value(condition, prefix)
+        if not prefix or ord(prefix[-1]) >= 0x10FFFF:
+            raise ValueError(f"startswith needs a prefix it can bound: {condition!r}")
+        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
         field_id = self._field_id(table_name, field_name)
-        operator = operator.lower()
-        _VALID_OPS = ("eq", "neq", "is", "isnot", "lt", "le", "gt", "ge", "in")
-        if operator not in _VALID_OPS:
-            raise ValueError(f"unrecognized where operator: {operator}")
-        if operator in ("is", "isnot"):
-            if value is None:
-                value = "null"
-            elif value:
-                value = "true"
-            else:
-                value = "false"
-        elif operator == "in":
-            if not isinstance(value, (list,tuple)):
-                raise ValueError(f"operand for 'in' must be tuple or list")
-            value = ",".join(value)
-        return f"({field_id},{operator},{value})"
+        return f"({field_id},gte,{prefix})~and({field_id},lt,{upper})"
+
+    def _encode_where_condition(self, table_name, condition):
+        field_name, op, value = condition
+        op = op.lower()
+        field_id = self._field_id(table_name, field_name)
+        if op in ("blank", "notblank"):
+            return f"({field_id},{op})"
+        if (op in ("eq", "neq") and isinstance(value, bool)
+                and self._schema_field_type(table_name, field_name) == "bool"):
+            # NocoDB's eq false skips records where the checkbox was never set
+            checked = value if op == "eq" else not value
+            return f"({field_id},{'checked' if checked else 'notchecked'})"
+        if op in ("is", "isnot"):
+            value = "null" if value is None else ("true" if value else "false")
+        elif op == "in":
+            items = [self._encode_where_value(condition, v) for v in value]
+            for item in items:
+                if "," in item:
+                    raise ValueError(f"'in' items cannot contain commas: {condition!r}")
+            value = ",".join(items)
+        else:
+            value = self._encode_where_value(condition, value)
+        return f"({field_id},{op},{value})"
+
+    def _encode_where_value(self, condition, value):
+        if value is None:
+            raise ValueError(f"filter value is None (use blank or is): {condition!r}")
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        value = str(value)
+        if "~" in value:
+            raise ValueError(f"filter values cannot contain '~': {condition!r}")
+        return value
 
     def _encode_sort_spec(self, table_name, sort_spec):
-        if isinstance(sort_spec, str):
-            field_name = sort_spec
-            ascending = True
-        elif isinstance(sort_spec, (list, tuple)):
-            field_name = sort_spec[0]
-            ascending = bool(sort_spec[1])
+        if isinstance(sort_spec, str) or (
+                isinstance(sort_spec, (list, tuple)) and len(sort_spec) == 2
+                and isinstance(sort_spec[1], bool)):
+            keys = [sort_spec]
+        elif isinstance(sort_spec, (list, tuple)) and sort_spec:
+            keys = list(sort_spec)
         else:
             raise ValueError(f"unrecognized sort spec: {sort_spec}")
-        field_id = self._field_id(table_name, field_name)
-        return field_id if ascending else f"-{field_id}"
+        encoded = []
+        for key in keys:
+            if isinstance(key, str):
+                field_name, ascending = key, True
+            elif isinstance(key, (list, tuple)) and len(key) == 2:
+                field_name, ascending = key[0], bool(key[1])
+            else:
+                raise ValueError(f"unrecognized sort key: {key!r}")
+            field_id = self._field_id(table_name, field_name)
+            encoded.append(field_id if ascending else f"-{field_id}")
+        return ",".join(encoded)
 
     def _encode_field_spec(self, table_name, fields):
         if isinstance(fields, str):
@@ -842,10 +940,14 @@ class NocoDBDatabase(Database):
         table_schema = self._schema[table_name]
         return [_encode_record(table_schema, record) for record in records]
 
-    def count(self, table_name):
+    def count(self, table_name, where=None, view_name=None):
         """Read the row count from pageInfo.totalRows of a one-record page."""
-        data = self._fetch(self._records_url(self._table_id(table_name)),
-                           params={"limit": 1, "fields": "Id"})
+        params = {"limit": 1, "fields": "Id"}
+        if where:
+            params["where"] = self._encode_where_spec(table_name, where)
+        if view_name:
+            params["viewId"] = self._view_id(table_name, view_name)
+        data = self._fetch(self._records_url(self._table_id(table_name)), params=params)
         return (data.get("pageInfo") or {})["totalRows"]
 
     def get_all_ids(self, table_name):
@@ -1211,8 +1313,38 @@ class NocoDBDatabase(Database):
             return result[0]
         return result
 
-    def _do_write_patch(self, url, batch):
-        self._fetch(url, json=batch, method="PATCH")
+    def _do_write_patch(self, url, batch, attempts=3):
+        """PATCH one batch of records by Id. NocoDB rejects the whole batch if
+        any Id no longer exists (deleted since it was looked up), so narrow the
+        batch to the Ids that still exist and resend. A PATCH never creates a
+        record; each dropped record gets "Id" set to None so callers can tell."""
+        remaining = batch
+        for _ in range(attempts):
+            try:
+                self._fetch(url, json=remaining, method="PATCH")
+                return
+            except FailedIO as err:
+                if "ERR_RECORD_NOT_FOUND" not in str(err):
+                    raise
+            existing = set(self._existing_ids(url, [rec["Id"] for rec in remaining]))
+            dropped = [rec for rec in remaining if rec["Id"] not in existing]
+            for rec in dropped:
+                _logger.info(f"write: record {rec['Id']} was deleted before it could be updated; skipping")
+                rec["Id"] = None
+            remaining = [rec for rec in remaining if rec["Id"] is not None]
+            if not remaining:
+                return
+        raise FailedIO(f"update kept reporting missing records; still present: "
+                       f"{[rec['Id'] for rec in remaining]}")
+
+    def _existing_ids(self, url, ids):
+        """The subset of ids that still exist in the table at url."""
+        data = self._fetch(url, params={
+            "where": f"(Id,in,{','.join(str(i) for i in ids)})",
+            "fields": "Id",
+            "limit": len(ids),
+        })
+        return [rec["Id"] for rec in data.get("list") or []]
 
     def _do_write_post(self, url, batch):
         data = self._fetch(url, json=batch, method="POST", retry_read_timeout=False)
@@ -1350,6 +1482,8 @@ class NocoDBDatabase(Database):
         Returns:
             - If records is a single dict: the record_id (NocoDB "Id") of the written record.
             - If records is a batch: list of record_ids in the same order as input.
+            - None in place of a record_id when an existing record was deleted
+              between its lookup and its update (the update is skipped).
 
         Semantics / atomicity:
             - All-or-none for validation errors:
@@ -1390,6 +1524,43 @@ class NocoDBDatabase(Database):
             result = self._write_unique(table_name, table_id, record_dict)
         else:
             result = self._write_non_unique(table_id, records)
+        if singleton:
+            return result[0]
+        return result
+
+    @timer.timed
+    def update(self, table_name, records, raw=False):
+        """
+        Update existing record(s) in a table using the table's key field. Unlike
+        write(), never creates a record: see the abstract Database.update().
+        """
+        table_id = self._table_id(table_name)
+        key_field_name = self.key_field_name(table_name)   # SchemaError if none
+        if isinstance(records, dict):
+            records = [records]
+            singleton = True
+        elif not isinstance(records, (list, tuple)):
+            raise TypeError("records must be a single dict or sequence of dicts")
+        elif not all(isinstance(record, dict) for record in records):
+            raise TypeError("records must be a single dict or sequence of dicts")
+        else:
+            singleton = False
+
+        if not raw:
+            records = self.encode_records(table_name, records)
+        record_dict = {record[key_field_name]: copy(record) for record in records}
+        with LogService("NocoDB", "update", size=json_size(list(record_dict.values()))):
+            known_key_map = self.lookup(table_name, set(record_dict))
+            for key, rec in record_dict.items():
+                rec["Id"] = known_key_map.get(key)
+            missing = [key for key, rec in record_dict.items() if rec["Id"] is None]
+            if missing:
+                _logger.info(f"update: {table_name}: no record for {len(missing)} key(s), "
+                             f"skipping: {missing[:5]}{'...' if len(missing) > 5 else ''}")
+            existing_records = [rec for rec in record_dict.values() if rec["Id"] is not None]
+            url = self._records_url(table_id)
+            self._run_write_batched(lambda batch: self._do_write_patch(url, batch), existing_records)
+        result = [record_dict[record[key_field_name]]["Id"] for record in records]
         if singleton:
             return result[0]
         return result
@@ -1442,12 +1613,7 @@ class NocoDBDatabase(Database):
             except FailedIO as err:
                 if "ERR_RECORD_NOT_FOUND" not in str(err):
                     raise
-            data = self._fetch(url, params={
-                "where": f"(Id,in,{','.join(str(i) for i in ids)})",
-                "fields": "Id",
-                "limit": len(ids),
-            })
-            ids = [rec["Id"] for rec in data.get("list") or []]
+            ids = self._existing_ids(url, ids)
             if not ids:
                 return 0
         raise FailedIO(f"delete kept reporting missing records; still present: {ids}")
@@ -1499,6 +1665,33 @@ class NocoDBDatabase(Database):
         self._edit_link(
             table_name, link_field, source_record, target_records,
             "POST")
+
+    @timer.timed
+    def set_links(self, table_name, link_field, links):
+        """
+        Replace the whole link set of many source records, in bulk: one v3
+        PATCH per 10 source records (NocoDB's limit), where create_links()
+        needs a request per source record. Links a source record had to anything not
+        listed are REMOVED (the v3 API replaces a link field's value), so use
+        create_links() to add to a record that may already have links.
+
+        Args:
+            links: {source record_id: list of target record_ids}
+
+        Errors:
+            - InvalidTableName
+            - InvalidFieldName
+            - FailedIO
+        """
+        table_id = self._table_id(table_name)
+        self._field_id(table_name, link_field)   # InvalidFieldName for a bad field
+        url = self._records_url_v3(table_id)
+        items = [(source, sorted(set(targets))) for source, targets in links.items()]
+        with LogService("NocoDB", "set_links", size=sum(len(t) for _, t in items)):
+            for i in range(0, len(items), _NOCODB_V3_WRITE_BATCH_SIZE):
+                payload = [{"id": source, "fields": {link_field: [{"id": t} for t in targets]}}
+                           for source, targets in items[i:i + _NOCODB_V3_WRITE_BATCH_SIZE]]
+                self._fetch(url, json=payload, method="PATCH")
 
     def delete_links(self, table_name, link_field, source_record, target_records):
         """

@@ -1,0 +1,80 @@
+{
+  "table": "Pages",
+  "fields": [
+    {"name": "title", "uidt": "SingleLineText", "display": true},
+    {"name": "description", "uidt": "LongText"},
+    {"name": "native_description", "uidt": "LongText"},
+    {
+      "name": "availability",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "linked", "color": "#36BFFF"},
+        {"title": "unlinked", "color": "#D5D5D9"},
+        {"title": "redlinked", "color": "#FF6E65"},
+        {"title": "no link", "color": "#9AA2AF"}
+      ]
+    },
+    {"name": "comments", "uidt": "LongText"},
+    {
+      "name": "level",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "archive", "color": "#cfdffe"},
+        {"title": "fond", "color": "#d0f1fd"},
+        {"title": "opus", "color": "#c2f5e8"},
+        {"title": "case", "color": "#ffdaf6"},
+        {"title": "volume", "color": "#FF6E65"}
+      ]
+    },
+    {"name": "change_date", "uidt": "DateTime"},
+    {"name": "timestamp", "uidt": "DateTime"},
+    {"name": "label", "uidt": "SingleLineText"},
+    {"name": "years", "uidt": "SingleLineText"},
+    {
+      "name": "source_type",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "wiki", "color": "#cfdffe"},
+        {"title": "archives", "color": "#d0f1fd"},
+        {"title": "other", "color": "#c2f5e8"}
+      ]
+    },
+    {"name": "import_message", "uidt": "SingleLineText"},
+    {"name": "seq_label", "uidt": "SingleLineText"},
+    {"name": "url", "uidt": "URL"},
+    {"name": "last_imported", "uidt": "DateTime"},
+    {"name": "last_birddog_update", "uidt": "DateTime"},
+    {"name": "root_label", "uidt": "SingleLineText"},
+    {"name": "children", "uidt": "Links", "related": "Pages", "reverse": "parent"},
+    {"name": "doc_links", "uidt": "Links", "related": "Documents", "reverse": "owning_pages"},
+    {"name": "domain", "uidt": "SingleLineText"},
+    {"name": "reference_date", "uidt": "DateTime"},
+    {
+      "name": "num_children",
+      "uidt": "Rollup",
+      "link": "children",
+      "field": "Id",
+      "function": "count",
+      "meta": {"precision": 0, "separator": "none_period"}
+    },
+    {
+      "name": "num_docs",
+      "uidt": "Rollup",
+      "link": "doc_links",
+      "field": "Id",
+      "function": "count",
+      "meta": {"precision": 0, "separator": "none_period"}
+    },
+    {"name": "OLD_description", "uidt": "LongText"}
+  ],
+  "views": [
+    {
+      "title": "BD:Untranslated",
+      "show_system_fields": false,
+      "filters": [
+        {"field": "description", "op": "blank", "logical_op": "and"},
+        {"field": "native_description", "op": "notblank", "logical_op": "and"}
+      ]
+    }
+  ]
+}

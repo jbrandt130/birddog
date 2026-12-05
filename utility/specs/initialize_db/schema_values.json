@@ -1,0 +1,629 @@
+{
+  "table": "Schema Values",
+  "fields": [
+    {"name": "table_name", "uidt": "SingleLineText", "display": true},
+    {"name": "field_name", "uidt": "SingleLineText"},
+    {"name": "field_value", "uidt": "SingleLineText"},
+    {"name": "description", "uidt": "SingleLineText"}
+  ],
+  "views": [],
+  "records": [
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_content_code",
+      "field_value": "J",
+      "description": "Contains Jewish information"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_content_code",
+      "field_value": "L",
+      "description": "Likely to contain Jewish information"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_content_code",
+      "field_value": "M",
+      "description": "Might contain Jewish information"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_content_code",
+      "field_value": "N",
+      "description": "Does not contain Jewish information"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_content_code",
+      "field_value": "U",
+      "description": "Unlikely to have Jewish information"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_doc_type",
+      "field_value": "C",
+      "description": "Census document"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_doc_type",
+      "field_value": "L",
+      "description": "List of names such as refugees, pogrom victims, passengers, etc."
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_doc_type",
+      "field_value": "O",
+      "description": "Other type of document"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_doc_type",
+      "field_value": "V",
+      "description": "Vital record (birth, death, marriage, ...)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_process_code",
+      "field_value": "C1",
+      "description": "High priority item for content checking"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_process_code",
+      "field_value": "C2",
+      "description": "Medium priority item for content checking"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_process_code",
+      "field_value": "C3",
+      "description": "Low priority item for content checking"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_process_code",
+      "field_value": "DP",
+      "description": "Do not process. This document is probably a duplicate."
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_process_code",
+      "field_value": "FX",
+      "description": "Defer for future examination"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_process_code",
+      "field_value": "NO",
+      "description": "Do not process"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_process_code",
+      "field_value": "P1",
+      "description": "High priority to be acquired"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_process_code",
+      "field_value": "P2",
+      "description": "Medium priority to be acquired"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "availability",
+      "field_value": "linked",
+      "description": "Page exists in the wiki"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "availability",
+      "field_value": "redlinked",
+      "description": "Page title is defined, but the page does not exist in the wiki."
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "availability",
+      "field_value": "unlinked",
+      "description": "Page was deleted from the wiki, or the spreadsheet marked the row unlinked or no link"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "level",
+      "field_value": "archive",
+      "description": "Collection of fonds"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "level",
+      "field_value": "case",
+      "description": "Individual case page, typically, but not always, corresponding to one document, but can be multiple."
+    },
+    {"table_name": "Pages", "field_name": "level", "field_value": "fond", "description": "Collection of opi"},
+    {
+      "table_name": "Pages",
+      "field_name": "level",
+      "field_value": "opus",
+      "description": "Collection of cases"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "source_type",
+      "field_value": "archives",
+      "description": "Page is from a web archive "
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "source_type",
+      "field_value": "wiki",
+      "description": "Page is from uk.wikisource.org"
+    },
+    {"table_name": "Schema", "field_name": "field_type", "field_value": "bool", "description": "true/false"},
+    {
+      "table_name": "Schema",
+      "field_name": "field_type",
+      "field_value": "number",
+      "description": "Number value"
+    },
+    {"table_name": "Schema", "field_name": "field_type", "field_value": "text", "description": "Text value"},
+    {
+      "table_name": "Schema",
+      "field_name": "field_type",
+      "field_value": "single_select",
+      "description": "Single option select"
+    },
+    {"table_name": "Schema", "field_name": "field_type", "field_value": "url", "description": "Web link"},
+    {
+      "table_name": "Schema",
+      "field_name": "field_type",
+      "field_value": "multi_select",
+      "description": "Multiple option select"
+    },
+    {
+      "table_name": "Schema",
+      "field_name": "field_type",
+      "field_value": "date",
+      "description": "Date and time (universal)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "availability",
+      "field_value": "linked",
+      "description": "Linked document exists and is available for download"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "availability",
+      "field_value": "unlinked",
+      "description": "Link to document that does not exist or fails to load."
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_doc_type",
+      "field_value": "M",
+      "description": "Obsolete code for V (Vital record); the importer converts it to V"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "availability",
+      "field_value": "no link",
+      "description": "Legacy spreadsheet value; the importer now converts it to unlinked"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_doc_type",
+      "field_value": "P",
+      "description": "Passport applications and related documents"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "source_type",
+      "field_value": "other",
+      "description": "Not wiki or archives"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "level",
+      "field_value": "volume",
+      "description": "Group of cases within an opus"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "availability",
+      "field_value": "redlinked",
+      "description": "Link to a wiki document that does not exist"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_process_code",
+      "field_value": "E",
+      "description": "Invalid process code"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "German",
+      "description": "Document contains German"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "Polish",
+      "description": "Document contains Polish"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "Slovak",
+      "description": "Document contains Slovak"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "Czech",
+      "description": "Document contains Czech"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "Hungarian",
+      "description": "Document contains Hungarian"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "Yiddish",
+      "description": "Document contains Yiddish"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "French",
+      "description": "Document contains French"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "Romanian",
+      "description": "Document contains Romanian"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "Hebrew",
+      "description": "Document contains Hebrew"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "English",
+      "description": "Document contains English"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "Russian",
+      "description": "Document contains Russian"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "availability",
+      "field_value": "error",
+      "description": "The wiki rejected the file title, or the page exists but has no file (e.g. a fond/opus page that links to itself)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "Ukrainian",
+      "description": "Document contains Ukrainian"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_value": "Latin",
+      "description": "Document contains Latin"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "level",
+      "field_value": "archive",
+      "description": "Collection of fonds"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "level",
+      "field_value": "fond",
+      "description": "Collection of opi"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "level",
+      "field_value": "opus",
+      "description": "Collection of cases"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "level",
+      "field_value": "case",
+      "description": "Individual case page, typically, but not always, corresponding to one document, but can be multiple."
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "level",
+      "field_value": "volume",
+      "description": "Group of cases within an opus"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "lookup_status",
+      "field_value": "valid",
+      "description": "Fields copied from the owning page are up to date"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "lookup_status",
+      "field_value": "invalid",
+      "description": "The document's page links changed; the copied fields need refreshing"
+    },
+    {
+      "table_name": "FTP Site",
+      "field_name": "type",
+      "field_value": "dir",
+      "description": "Item is a directory."
+    },
+    {"table_name": "FTP Site", "field_name": "type", "field_value": "file", "description": "Item is a file."},
+    {
+      "table_name": "Documents",
+      "field_name": "location_status",
+      "field_value": "pending",
+      "description": "Waiting for location inference"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "location_status",
+      "field_value": "found",
+      "description": "Location inference ran and wrote location links"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "location_status",
+      "field_value": "none",
+      "description": "Location inference ran and found no locations"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "location_status",
+      "field_value": "failed",
+      "description": "Location inference failed; set back to pending to retry"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Vitals",
+      "description": "Examples include births, marriages, divorces, name changes, deaths, burial records, cemetery info"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Residence & Identity",
+      "description": "Examples include census, revision lists, household books, family lists, lustration, residence permits, migration, resettlement, passports"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Persecution",
+      "description": "Examples include pogrom victims, damage claims, deportations, ghettos, forced labor, holocaust, survivor records"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Military",
+      "description": "Examples include recruitment, conscription, military service, personnel, casualties"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Taxes & Voting",
+      "description": "Examples include tax lists, assessments, voter lists, election info"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Legal & Land",
+      "description": "Examples include court cases, notarial records, legal documents, land registers, land allotments, property ownership"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Police",
+      "description": "Examples include police files, criminal investigations, filtration cases, security files"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Education",
+      "description": "Examples include student lists, enrollment, school records, academic records"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Organizations",
+      "description": "Examples include artels, clubs, associations, societies, businesses, membership registers, Kehillas, charitable institutions"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Indexes",
+      "description": "Examples include alphabets, indexes"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Bibliographical",
+      "description": "Examples include finding aids, archival inventories, description files, bibliographies, population statistics, history"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_value": "Other",
+      "description": "Everything else"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_structure",
+      "field_value": "Template",
+      "description": "Largely a register of repeated entries in a fixed layout with many distinct names, such as a census"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_structure",
+      "field_value": "Narrative",
+      "description": "Dense running text with few distinct names, such as a court transcript"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_scope",
+      "field_value": "Individual",
+      "description": "Focused on one person, such as a personal file, passport application or court case about one defendant"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_scope",
+      "field_value": "Group",
+      "description": "Covers a set of people, such as a census, a list of names or a membership register"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "process_code",
+      "field_value": "new",
+      "description": "Entry level: newly imported; awaiting initial review"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "process_code",
+      "field_value": "duplicate",
+      "description": "Entry level or end state: already retained elsewhere"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "process_code",
+      "field_value": "check",
+      "description": "Midstream: basic check of automatic data (type/scope/location/etc.)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "process_code",
+      "field_value": "review",
+      "description": "Midstream: requires skilled language/content review"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "process_code",
+      "field_value": "escalate",
+      "description": "Midstream: requires specialized review"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "process_code",
+      "field_value": "reject",
+      "description": "End state: no Jewish content"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "process_code",
+      "field_value": "defer",
+      "description": "End state: defer indefinitely; deprecated use; mark for check in distant future (Jewish location but no specifically Jewish names seen, or else too difficult to read)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "process_code",
+      "field_value": "save",
+      "description": "End state: save to server"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "index_process_type",
+      "field_value": "internally_indexed",
+      "description": "Saved and extracted internally"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "index_process_type",
+      "field_value": "externally_indexed",
+      "description": "Saved and extracted externally"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "index_process_type",
+      "field_value": "not_indexed",
+      "description": "Saved but no extraction done"
+    },
+    {
+      "table_name": "Schema",
+      "field_name": "field_type",
+      "field_value": "json",
+      "description": "JSON object or list"
+    },
+    {
+      "table_name": "Birddog Users",
+      "field_name": "privileges",
+      "field_value": "doc_check",
+      "description": "Documents tab; work on documents in check"
+    },
+    {
+      "table_name": "Birddog Users",
+      "field_name": "privileges",
+      "field_value": "doc_review",
+      "description": "Work on documents in review"
+    },
+    {
+      "table_name": "Birddog Users",
+      "field_name": "privileges",
+      "field_value": "doc_escalate",
+      "description": "Work on documents in escalate; see anomalies"
+    },
+    {
+      "table_name": "Birddog Users",
+      "field_name": "privileges",
+      "field_value": "doc_admin",
+      "description": "All process codes and anomalies; Alerts, Watchlists and Archives tabs"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "process_code",
+      "field_value": "postpone",
+      "description": "Midstream: check later on (stays in checking process, but not as important)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "save_status",
+      "field_value": "pending",
+      "description": "Marked for save, awaiting the signal to save"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "save_status",
+      "field_value": "scheduled",
+      "description": "Signal given to go ahead and save"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "save_status",
+      "field_value": "error",
+      "description": "Something went wrong, not saved"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "save_status",
+      "field_value": "collision",
+      "description": "A file already exists at the target location, not saved"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "save_status",
+      "field_value": "complete",
+      "description": "Saved successfully"
+    }
+  ]
+}

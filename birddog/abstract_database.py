@@ -1,6 +1,3 @@
-# (c) 2025 Jonathan Brandt
-# Licensed under the MIT License. See LICENSE file in the project root.
-
 # ---------------------------------------------------------------------------
 # Error hierarchy
 # ---------------------------------------------------------------------------
@@ -68,6 +65,84 @@ class ConfigError(DatabaseError):
     Database configuration is missing or invalid: the selected environment is
     unset/unknown, or the environment variable naming the API token is unset.
     """
+
+# ---------------------------------------------------------------------------
+# Filter conditions (the `where` argument of scan() and count())
+# ---------------------------------------------------------------------------
+#
+# A filter is either a single condition or a group:
+#
+#     condition: (field_name, op, value)    a 3-tuple
+#     group:     And(f1, f2, ...) or Or(f1, f2, ...), where each f is a filter
+#
+# Groups nest. Ops (WHERE_OPS):
+#
+#     eq, neq          equal / not equal. On a bool field, ("f", "eq", False)
+#                      also matches records where f was never set.
+#     lt, le, gt, ge   ordered comparisons
+#     in               value is a list or tuple; matches any of its items
+#     is, isnot        value is None, True or False
+#     startswith       text prefix, case as stored
+#     blank, notblank  null or empty text; value must be None
+#
+# System fields Id, CreatedAt and UpdatedAt can be used in filters and sorts.
+# A backend raises ValueError for a filter it cannot express (see the
+# backend's docs for the values it rejects).
+
+WHERE_OPS = ("eq", "neq", "lt", "le", "gt", "ge", "in", "is", "isnot",
+             "startswith", "blank", "notblank")
+
+class _WhereGroup:
+    op = None
+
+    def __init__(self, *conditions):
+        if not conditions:
+            raise ValueError(f"{type(self).__name__}() needs at least one condition")
+        for c in conditions:
+            validate_where(c)
+        self.conditions = conditions
+
+    def __eq__(self, other):
+        return type(self) is type(other) and self.conditions == other.conditions
+
+    def __hash__(self):
+        return hash((type(self).__name__, self.conditions))
+
+    def __repr__(self):
+        return f"{type(self).__name__}{self.conditions!r}"
+
+class And(_WhereGroup):
+    """All of the conditions match."""
+    op = "and"
+
+class Or(_WhereGroup):
+    """At least one of the conditions matches."""
+    op = "or"
+
+def validate_where(where):
+    """
+    Check the shape of a filter: groups, 3-tuples and known ops. Raises
+    ValueError naming the offending part. Field names and values are left
+    to the backend.
+    """
+    if isinstance(where, _WhereGroup):
+        return   # its conditions were checked when it was built
+    if not isinstance(where, tuple) or len(where) != 3:
+        raise ValueError(f"filter must be And, Or or a (field, op, value) tuple: {where!r}")
+    field_name, op, value = where
+    if not isinstance(field_name, str) or not field_name:
+        raise ValueError(f"filter field name must be a non-empty string: {where!r}")
+    if not isinstance(op, str) or op.lower() not in WHERE_OPS:
+        raise ValueError(f"unrecognized filter op {op!r} in {where!r}")
+    op = op.lower()
+    if op == "in" and not isinstance(value, (list, tuple)):
+        raise ValueError(f"operand for 'in' must be a list or tuple: {where!r}")
+    if op in ("blank", "notblank") and value is not None:
+        raise ValueError(f"operand for {op!r} must be None: {where!r}")
+    if op in ("is", "isnot") and value not in (None, True, False):
+        raise ValueError(f"operand for {op!r} must be None, True or False: {where!r}")
+    if op == "startswith" and not isinstance(value, str):
+        raise ValueError(f"operand for 'startswith' must be a string: {where!r}")
 
 # ---------------------------------------------------------------------------
 # Abstract Database class
@@ -145,9 +220,8 @@ class Database:
                 stringified integer offset.
 
             where:
-                Optional condition filter for returned records.
-                Filter is a triple: (field_name, condition, value), where condition
-                is one of ("eq", "neq", "is", "isnot", "lt", "le", "gt", "ge")
+                Optional filter for returned records: a (field_name, op, value)
+                tuple, or an And/Or group of filters. See WHERE_OPS above.
 
             view_name:
                 Optional name of view to scan. If specified, returned records 
@@ -158,8 +232,10 @@ class Database:
                 By default, all fields are included.
 
             sort:
-                Optional sort specification of the form (fieldname, ascending).
-                If ascending is True then sort on the named field ascending, else descending.
+                Optional sort specification. One sort key is a field name
+                (ascending) or a (field_name, ascending) tuple. A list of keys
+                sorts by each in turn. Ordering is only fully stable across
+                pages when the last key is unique (e.g. Id).
 
         Returns:
             (records, next_cursor)
@@ -183,12 +259,13 @@ class Database:
         """
         raise NotImplementedError
 
-    def count(self, table_name):
+    def count(self, table_name, where=None, view_name=None):
         """
-        Return the number of records in a table.
+        Return the number of records in a table, optionally only those that
+        match a filter (same form as scan()'s where) or are in a view.
 
-        Meant to be cheap: implementations should get the count from the
-        backend in a single request rather than by scanning the table.
+        Implementations should get the count from the backend in a single
+        request where they can; a backend without a native count may scan.
 
         Errors:
             - InvalidTableName
@@ -297,6 +374,8 @@ class Database:
         Returns:
             - If records is a single dict: the record_id (NocoDB "Id") of the written record.
             - If records is a batch: list of record_ids in the same order as input.
+            - None in place of a record_id when an existing record was deleted
+              between its lookup and its update (the update is skipped).
 
         Semantics / atomicity:
             - All-or-none for validation errors:
@@ -310,6 +389,41 @@ class Database:
         Errors:
             - InvalidTableName
             - MissingKey
+            - InvalidFieldName
+            - InvalidFieldValue
+            - FailedIO
+        """
+        raise NotImplementedError
+
+    def update(self, table_name, records):
+        """
+        Update existing record(s) in a table using the table's key field. Never
+        creates a record: use this for bookkeeping writes to records that are
+        expected to exist, where write() would create a bare record if the key
+        had been deleted in the meantime.
+
+        Args:
+            table_name:
+                Logical table name. The table must have a key field.
+
+            records:
+                Either a single dict or a list/tuple of dicts, as for write().
+                Partial update and validation semantics are the same as write().
+
+        Returns:
+            - If records is a single dict: the record_id of the updated record,
+              or None if no record has that key.
+            - If records is a batch: list of record_ids (or None) in input order.
+
+        Semantics:
+            - Keys with no record are skipped (logged), not created.
+            - A record deleted between the key lookup and the update is
+              skipped the same way.
+            - On FailedIO, partial updates may have occurred.
+
+        Errors:
+            - InvalidTableName
+            - SchemaError (table has no key field)
             - InvalidFieldName
             - InvalidFieldValue
             - FailedIO
@@ -363,6 +477,33 @@ class Database:
         Semantics:
             - Adds the specified target link(s) to the relation.
             - Should be idempotent if the backend ignores duplicates (NocoDB typically does).
+
+        Errors:
+            - InvalidTableName
+            - InvalidFieldName
+            - FailedIO
+        """
+        raise NotImplementedError
+
+    def set_links(self, table_name, link_field, links):
+        """
+        Replace the whole link set of many source records, in bulk.
+
+        Args:
+            table_name:
+                Logical name of the source table that owns the relation field.
+
+            link_field:
+                Name of the relation field on the source table.
+
+            links:
+                {source record_id: list of target record_ids}.
+
+        Semantics:
+            - Each source record ends up linked to exactly its listed targets;
+              links it had to anything else are REMOVED. Use create_links()
+              to add to a record that may already have links.
+            - Idempotent, so safe to retry.
 
         Errors:
             - InvalidTableName

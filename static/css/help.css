@@ -1,0 +1,67 @@
+/* Help tab (templates/index.html #nav-help, static/js/help.js) */
+
+.help-nav {
+  position: sticky;
+  top: 6rem;
+}
+
+.help-content {
+  max-width: 60rem;
+  padding-bottom: 4rem;
+}
+
+/* fixed navbar: keep scrolled-to headings clear of it */
+.help-content :is(h1, h2, h3, h4) {
+  scroll-margin-top: 6rem;
+}
+
+.help-content h2 {
+  margin-top: 2rem;
+  padding-bottom: .25rem;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.help-content h3 {
+  margin-top: 1.5rem;
+}
+
+.help-content img {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+/* screenshots on their own line get a frame; inline button icons don't */
+.help-content p > img:only-child {
+  display: block;
+  margin: .5rem 0;
+  border: 1px solid var(--bs-border-color);
+  border-radius: .375rem;
+  box-shadow: 0 .125rem .25rem rgba(0, 0, 0, .075);
+}
+
+.help-content li img,
+.help-content td img {
+  max-height: 2rem;
+}
+
+.help-content table {
+  width: auto;
+  margin-bottom: 1rem;
+  border-collapse: collapse;
+}
+
+.help-content th,
+.help-content td {
+  padding: .35rem .75rem;
+  border: 1px solid var(--bs-border-color);
+  vertical-align: top;
+}
+
+.help-content thead th {
+  background: var(--bs-tertiary-bg);
+}
+
+.help-content code {
+  font-size: .875em;
+}

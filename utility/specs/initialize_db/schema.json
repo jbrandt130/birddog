@@ -1,0 +1,868 @@
+{
+  "table": "Schema",
+  "fields": [
+    {"name": "table_name", "uidt": "SingleLineText", "display": true},
+    {"name": "field_name", "uidt": "SingleLineText"},
+    {
+      "name": "field_type",
+      "uidt": "SingleSelect",
+      "options": [
+        {"title": "bool", "color": "#cfdffe"},
+        {"title": "number", "color": "#d0f1fd"},
+        {"title": "text", "color": "#c2f5e8"},
+        {"title": "single_select", "color": "#ffdaf6"},
+        {"title": "url", "color": "#ffdce5"},
+        {"title": "multi_select", "color": "#fee2d5"},
+        {"title": "date", "color": "#d1f7c4"},
+        {"title": "json", "color": "#cfdffe"}
+      ]
+    },
+    {
+      "name": "key_field",
+      "uidt": "Checkbox",
+      "default": false,
+      "meta": {
+        "iconIdx": 4,
+        "icon": {"checked": "mdi-moon-full", "unchecked": "mdi-moon-new", "label": "circle-filled"},
+        "color": "#FF0B0BFF"
+      }
+    },
+    {"name": "description", "uidt": "SingleLineText"}
+  ],
+  "views": [],
+  "records": [
+    {
+      "table_name": "Documents",
+      "field_name": "byte_size",
+      "field_type": "number",
+      "key_field": false,
+      "description": "Size of document file in bytes"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "comments",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Team comments"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_content_code",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "type of content in the document"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "description_url",
+      "field_type": "url",
+      "key_field": false,
+      "description": "URL to description of the document"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_doc_type",
+      "field_type": "multi_select",
+      "key_field": false,
+      "description": "Type of document record such as census, vital record, etc."
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "height",
+      "field_type": "number",
+      "key_field": false,
+      "description": "Document height (pixels)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "url",
+      "field_type": "url",
+      "key_field": true,
+      "description": "Web link to the document. This uniquely identifies the document."
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "mediatype",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Wiki media type of the file (e.g. OFFICE, BITMAP)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "mimetype",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Document mime type"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "page_count",
+      "field_type": "number",
+      "key_field": false,
+      "description": "Number of pages in the document"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "pages_processed",
+      "field_type": "number",
+      "key_field": false,
+      "description": "Number of pages transcribed and indexed"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_process_code",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Workflow process state for this document"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "processor",
+      "field_type": "text",
+      "key_field": false,
+      "description": "User assigned to processing this document."
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "sha1_hash",
+      "field_type": "text",
+      "key_field": false,
+      "description": "SHA-1 of the file as reported by the wiki; equal hashes mark duplicate files"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "thumb_height",
+      "field_type": "number",
+      "key_field": false,
+      "description": "Thumbnail height"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "thumb_url",
+      "field_type": "url",
+      "key_field": false,
+      "description": "Thumbnail url"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "thumb_width",
+      "field_type": "number",
+      "key_field": false,
+      "description": "Thumbnail width"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "timestamp",
+      "field_type": "date",
+      "key_field": false,
+      "description": "Upload time of the current file version, from the wiki's file info"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "title",
+      "field_type": "text",
+      "key_field": false,
+      "description": "For wiki files, the wiki file title including its namespace (e.g. File:X.pdf); otherwise the last part of the url path, or the url itself"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "width",
+      "field_type": "number",
+      "key_field": false,
+      "description": "Document width (pixels)"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "availability",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Link status of this page. "
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "change_date",
+      "field_type": "date",
+      "key_field": false,
+      "description": "Most recent spreadsheet modification date (LEGACY)"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "comments",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Team comments"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "description",
+      "field_type": "text",
+      "key_field": false,
+      "description": "English description of the page contents (translated)."
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "native_description",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Untranslated description of the page contents"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "label",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Latin-script path of the page in the archive hierarchy (archive/fond/opus/case, e.g. DACHKO/R-53/1/64), derived from the title"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "level",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Page level in the standard archive hierarchy (archive, fond, opus, volume, case)"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "timestamp",
+      "field_type": "date",
+      "key_field": false,
+      "description": "Most recent modification date for the page (on the wiki)"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "source_type",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Indicates the source of the page: wiki, archives or other"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "title",
+      "field_type": "text",
+      "key_field": false,
+      "description": "The wiki page title excluding the namespace prefix. This uniquely identifies the wiki page."
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "years",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Date range of the document collection covered by the page."
+    },
+    {
+      "table_name": "Schema",
+      "field_name": "table_name",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Name of the table for this field"
+    },
+    {
+      "table_name": "Schema",
+      "field_name": "field_name",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Name of the table field"
+    },
+    {
+      "table_name": "Schema",
+      "field_name": "field_type",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Data type of the table field"
+    },
+    {
+      "table_name": "Schema",
+      "field_name": "key_field",
+      "field_type": "bool",
+      "key_field": false,
+      "description": "True if this field serves as the unique key for the table"
+    },
+    {
+      "table_name": "Schema",
+      "field_name": "description",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Description of the table field"
+    },
+    {
+      "table_name": "Schema Values",
+      "field_name": "table_name",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Name of the table for this field"
+    },
+    {
+      "table_name": "Schema Values",
+      "field_name": "field_name",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Name of a single or multiselect field"
+    },
+    {
+      "table_name": "Schema Values",
+      "field_name": "field_value",
+      "field_type": "text",
+      "key_field": false,
+      "description": "A valid value for this field"
+    },
+    {
+      "table_name": "Schema Values",
+      "field_name": "description",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Description of the field value"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "availability",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Link status of this document"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "import_message",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Automatically generated messages from spreadsheet import"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "import_message",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Automatically generated messages from spreadsheet import"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "seq_label",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Mapped page label that enables sequential ordering of records"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "url",
+      "field_type": "url",
+      "key_field": true,
+      "description": "Link to the wiki or archive web page"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "description",
+      "field_type": "text",
+      "key_field": false,
+      "description": "English description from the spreadsheet import; not refreshed from the wiki (see page_description for the current one)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "native_description",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Unused: no process writes this field (see page_native_description)"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "last_imported",
+      "field_type": "date",
+      "key_field": false,
+      "description": "Timestamp that the record was last imported from a spreadsheet"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "last_birddog_update",
+      "field_type": "date",
+      "key_field": false,
+      "description": "Timestamp that the record was last changed by Birddog"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "last_imported",
+      "field_type": "date",
+      "key_field": false,
+      "description": "Timestamp that the record was last imported from a spreadsheet"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "last_birddog_update",
+      "field_type": "date",
+      "key_field": false,
+      "description": "Timestamp that the record was last changed by Birddog"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "when_transcribed",
+      "field_type": "text",
+      "key_field": false,
+      "description": "When the document was transcribed"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "language",
+      "field_type": "multi_select",
+      "key_field": false,
+      "description": "Languages that appear in the document"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "root_label",
+      "field_type": "text",
+      "key_field": false,
+      "description": "First part of the label, naming the page's archive (e.g. DACHKO)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "label",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Label of the owning page (archive/fond/opus/case path in Latin script, e.g. DACHKO/R-53/1/64), copied from Pages"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "root_label",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Archive part of the owning page's label (e.g. DACHKO), copied from Pages"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "level",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Level of the owning page (archive, fond, opus, volume, case), copied from Pages"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "seq_label",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Owning page's label with numbers padded to 8 digits so it sorts in numeric order, copied from Pages"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "page_description",
+      "field_type": "text",
+      "key_field": false,
+      "description": "English description of the owning page, copied from Pages.description"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "page_native_description",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Untranslated description of the owning page, copied from Pages.native_description"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "lookup_status",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Whether the fields copied from the owning page are current; invalid queues the document for BD:Need Page Lookups"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "years",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Date range of the owning page, copied from Pages.years"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "reference_date",
+      "field_type": "date",
+      "key_field": false,
+      "description": "\"Reference date\" from the header row of the source spreadsheet; blank for pages birddog found on the wiki itself"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "reference_date",
+      "field_type": "date",
+      "key_field": false,
+      "description": "\"Reference date\" from the header row of the source spreadsheet; set at import"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "domain",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Host name of the document url (e.g. commons.wikimedia.org)"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "domain",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Host name of the page url (e.g. uk.wikisource.org)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "filename",
+      "field_type": "text",
+      "key_field": false,
+      "description": "File name for document in staging location"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "dupes_checked",
+      "field_type": "bool",
+      "key_field": false,
+      "description": "True if record has been checked for duplicates"
+    },
+    {
+      "table_name": "FTP Site",
+      "field_name": "path",
+      "field_type": "text",
+      "key_field": true,
+      "description": "Full path of the item on the FTP server (parent folder plus name). Uniquely identifies the item."
+    },
+    {
+      "table_name": "FTP Site",
+      "field_name": "filename",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Name of the file or directory, without its parent path."
+    },
+    {
+      "table_name": "FTP Site",
+      "field_name": "folder",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Parent folder containing this item, relative to the FTP root."
+    },
+    {
+      "table_name": "FTP Site",
+      "field_name": "suffix",
+      "field_type": "text",
+      "key_field": false,
+      "description": "File extension without the leading dot; empty for directories."
+    },
+    {
+      "table_name": "FTP Site",
+      "field_name": "type",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Whether the item is a file or a directory."
+    },
+    {
+      "table_name": "FTP Site",
+      "field_name": "size",
+      "field_type": "number",
+      "key_field": false,
+      "description": "Size of the file in bytes; empty for directories."
+    },
+    {
+      "table_name": "FTP Site",
+      "field_name": "mtime",
+      "field_type": "date",
+      "key_field": false,
+      "description": "Last modification time of the item."
+    },
+    {
+      "table_name": "FTP Site",
+      "field_name": "depth",
+      "field_type": "number",
+      "key_field": false,
+      "description": "Depth of the item below the FTP root (0 = top level)."
+    },
+    {
+      "table_name": "FTP Site",
+      "field_name": "content_fp",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Content fingerprint: \"<byte size>:<sha1 of first 64 KB>:<sha1 of last 64 KB>\". Two files with equal fingerprints are byte-identical."
+    },
+    {
+      "table_name": "FTP Site",
+      "field_name": "match_checked",
+      "field_type": "bool",
+      "key_field": false,
+      "description": "True once the FTP<->Documents matcher has evaluated this row. Cleared when the file's size changes or a Document of the same byte size changes. Drives the \"BD:Need Match Check\" view."
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "content_fp",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Content fingerprint: \"<byte size>:<sha1 of first 64 KB>:<sha1 of last 64 KB>\". Two files with equal fingerprints are byte-identical."
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "location_id",
+      "field_type": "text",
+      "key_field": true,
+      "description": "Unique identifier of the place, from the source gazetteer"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "modern_location_name",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Current name of the place"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "alternate_names",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Other names and spellings, comma-separated, with language tags such as [Ukr], [Rus], [Yid]"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "region",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Historical region of the place (e.g. Volhynia, Transcarpathia)"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "jewish_population",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Recorded Jewish population with census years, as text (e.g. \"168 (in 1897), 277 (in 1939)\")"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "notes",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Free-text notes: names in other scripts and distance from nearby towns"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "latitude",
+      "field_type": "number",
+      "key_field": false,
+      "description": "Latitude in decimal degrees"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "longitude",
+      "field_type": "number",
+      "key_field": false,
+      "description": "Longitude in decimal degrees"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1900_town",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Town the place belonged to around 1900"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1900_district",
+      "field_type": "text",
+      "key_field": false,
+      "description": "District the place belonged to around 1900"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1900_province",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Province the place belonged to around 1900"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1900_country",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Country the place belonged to around 1900"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1930_town",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Town the place belonged to around 1930"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1930_district",
+      "field_type": "text",
+      "key_field": false,
+      "description": "District the place belonged to around 1930"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1930_province",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Province the place belonged to around 1930"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1930_country",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Country the place belonged to around 1930"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1950_town",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Town the place belonged to around 1950"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1950_district",
+      "field_type": "text",
+      "key_field": false,
+      "description": "District the place belonged to around 1950"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1950_province",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Province the place belonged to around 1950"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c1950_country",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Country the place belonged to around 1950"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c2000_town",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Town the place belonged to around 2000"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c2000_district",
+      "field_type": "text",
+      "key_field": false,
+      "description": "District the place belonged to around 2000"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c2000_province",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Province the place belonged to around 2000"
+    },
+    {
+      "table_name": "Locations",
+      "field_name": "c2000_country",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Country the place belonged to around 2000"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "wikisource_url",
+      "field_type": "url",
+      "key_field": false,
+      "description": "uk.wikisource link to the document, when it was linked from wikisource (its url is the commons file)"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "location_status",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Automatic location inference state for this document"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_type",
+      "field_type": "multi_select",
+      "key_field": false,
+      "description": "Document category; a document can belong to several"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_structure",
+      "field_type": "multi_select",
+      "key_field": false,
+      "description": "How the document's content is laid out: register-style entries (Template) or running text (Narrative); a document can have both"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "doc_scope",
+      "field_type": "multi_select",
+      "key_field": false,
+      "description": "Whether the document is about one person (Individual) or a set of people (Group); a document can have both"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "process_code",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Specifies the document state in the workflow"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "anomaly",
+      "field_type": "bool",
+      "key_field": false,
+      "description": "Flags an anomalous condition on the document; see anomaly_comment"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "anomaly_comment",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Describes the anomalous condition flagged by anomaly"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "OLD_page_description",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Legacy page description from the spreadsheet import, preserved when page_description is refreshed from the wiki"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "index_process_type",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "How a saved document was indexed; blank when not known"
+    },
+    {
+      "table_name": "Birddog Users",
+      "field_name": "email",
+      "field_type": "text",
+      "key_field": true,
+      "description": "Sign-in email of the birddog account; joins this row to the account's login record"
+    },
+    {
+      "table_name": "Birddog Users",
+      "field_name": "name",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Display name, copied from the birddog account when the row is created"
+    },
+    {
+      "table_name": "Birddog Users",
+      "field_name": "privileges",
+      "field_type": "multi_select",
+      "key_field": false,
+      "description": "Document curation privileges; site administration is granted separately"
+    },
+    {
+      "table_name": "Birddog Users",
+      "field_name": "doc_preferences",
+      "field_type": "json",
+      "key_field": false,
+      "description": "Documents tab settings saved by birddog, such as columns shown, their order and widths"
+    },
+    {
+      "table_name": "Documents",
+      "field_name": "save_status",
+      "field_type": "single_select",
+      "key_field": false,
+      "description": "Progress of saving the document file to the server; blank when not marked for save"
+    },
+    {
+      "table_name": "Pages",
+      "field_name": "OLD_description",
+      "field_type": "text",
+      "key_field": false,
+      "description": "Legacy description from the spreadsheet import (the sheet's A2, plus the parent list's text when it differs), preserved when description is refreshed from the wiki"
+    }
+  ]
+}

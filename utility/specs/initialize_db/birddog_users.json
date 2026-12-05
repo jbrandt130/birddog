@@ -1,0 +1,19 @@
+{
+  "table": "Birddog Users",
+  "fields": [
+    {"name": "email", "uidt": "SingleLineText", "display": true},
+    {"name": "name", "uidt": "SingleLineText"},
+    {
+      "name": "privileges",
+      "uidt": "MultiSelect",
+      "options": [
+        {"title": "doc_check", "color": "#cfdffe"},
+        {"title": "doc_review", "color": "#d0f1fd"},
+        {"title": "doc_escalate", "color": "#c2f5e8"},
+        {"title": "doc_admin", "color": "#ffdaf6"}
+      ]
+    },
+    {"name": "doc_preferences", "uidt": "JSON"}
+  ],
+  "views": []
+}
