@@ -589,6 +589,30 @@ class CheckWatcherTests(WatcherTestBase):
         self.assertEqual(entry["last_resolved"], "2026-01-02T00:00:00Z")
 
 
+    def test_edit_made_before_resolve_but_seen_after_is_not_realerted(self):
+        # issue #167 (ДАМО/484/1, 2026-11-27): an edit lands at 13:44:05,
+        # the user resolves the item's older pending alert at 13:44:19, and
+        # only the next check sees the 13:44:05 edit. The resolve recorded
+        # the older edit as "modified", but it already covered this one.
+        item = f"{self.TITLE}/100/1/5"
+        updates = {item: {"timestamp": "2026-11-26T16:32:04Z", "user": "alice"}}
+        manager = FakePageUpdateManager(updates)
+        self._check(manager)
+
+        watcher_mod.resolve_watcher(self.EMAIL, self.TITLE, item, now="2026-11-27T13:44:19Z")
+        updates[item] = {"timestamp": "2026-11-27T13:44:05Z", "user": "bob"}
+
+        unresolved = self._check(manager)
+
+        self.assertNotIn(item, unresolved)
+        self.assertEqual(watcher_mod.get_watcher(self.EMAIL, self.TITLE)["last_checked_date"], "2026-11-27T13:44:05Z")
+
+        # an edit after the resolve still alerts, against that resolve
+        updates[item] = {"timestamp": "2026-11-27T13:45:00Z", "user": "bob"}
+        entry = self._check(manager)[item]
+        self.assertEqual(entry["modified"], "2026-11-27T13:45:00Z")
+        self.assertEqual(entry["last_resolved"], "2026-11-27T13:44:19Z")
+
     def test_undo_of_only_resolve_restores_never_resolved_flag(self):
         item = f"{self.TITLE}/100/1/5"
         manager = FakePageUpdateManager({item: {"timestamp": "2026-01-01T10:00:00Z", "user": "alice"}})

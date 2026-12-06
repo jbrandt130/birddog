@@ -68,15 +68,33 @@ function is_linked(item) {
         item.link.startsWith("/wiki/");
 }
 
+const _local_date_format = new Intl.DateTimeFormat('en-US', {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hour12: false, timeZoneName: 'short',
+});
+
 function format_date(mod_date, strip_time=false) {
     if (!mod_date)
         return '';
-    // UTC ISO8601, e.g. "2025-10-09T10:36:46Z" -> "2025-10-09 10:36:46"
+    // UTC ISO8601, e.g. "2025-10-09T10:36:46Z"
     if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(mod_date)) {
-        const result = mod_date.slice(0, -1).replace('T', ' ');
+        // exact UTC midnight is a date-only value (watch cutoffs, legacy
+        // dates): converting it would shift it to the previous day west of
+        // UTC, so show the date as stored
+        if (mod_date.endsWith('T00:00:00Z'))
+            return mod_date.slice(0, 10);
+        // issue #167: show wiki timestamps in the browser's local time zone,
+        // as Wikisource's History tab does, labeled with the zone so it
+        // can't be mistaken for UTC: "2025-10-09 06:36:46 EDT"
+        const parts = {};
+        for (const p of _local_date_format.formatToParts(new Date(mod_date)))
+            parts[p.type] = p.value;
+        const hour = parts.hour === '24' ? '00' : parts.hour;
+        const result = `${parts.year}-${parts.month}-${parts.day}`;
         if (strip_time)
-            return result.slice(0, 10);
-        return result.replace(/ 00:00:00$/, '');
+            return result;
+        return `${result} ${hour}:${parts.minute}:${parts.second} ${parts.timeZoneName}`;
     }
     // legacy "YYYY,MM,DD,HH:MM"
     const parsed = mod_date.split(',');
