@@ -906,7 +906,7 @@ def check_redlink(page: dict) -> dict:
     comments = (page.get("comments") or "").strip().lower()
     if availability != "unlinked" and not page.get("OLD_process_code") \
             and _UNLINKED_COMMENT_RE.search(comments):
-        _logger.info(f"Availability changed from {availability} to 'unlinked' for {page.get("title", "")}")
+#        _logger.info(f"Availability changed from {availability} to 'unlinked' for {page.get("title", "")}")
         availability = "unlinked"
 
     page["availability"] = availability
@@ -1987,6 +1987,10 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
         else:
             case_number_series, num_parts, inconsistent_parts = is_series_of_case_numbers(str(case_num_cell.value),
                                                                                       ignore_parts)
+            # in DAZHO-D-wiki there is a text "Business Department, Table 1" recognized as a number series,
+            # so we also check that the neighbour cell is empty
+            case_number_series = case_number_series and str(case_descr_cell_addr)
+
         if not case_number_series:
             if possible_hyphen_in_case_num:
                 curr_import_message = "Old case numbering"
@@ -2560,8 +2564,12 @@ def import_spreadsheet(sw_filepath, actually_write=True):
                 doc_links = list(set(doc_links))
                 docs_data = list({doc.get_field("doc_url"): doc for doc in docs_data}.values())
                 if doc_links and doc_links1 != doc_links2:
-                    _logger.warning(f"Uniting document lists for pages {page.get('title')} and "
-                                 f"{existing_payload.get("title")}")
+                    mess = (f"Uniting document lists for pages {page.get('title')} and "
+                        f"{existing_payload.get("title")}")
+                    _logger.warning(mess)
+                    import_message = page_payload.get("import_message")
+                    import_message = add_to_message(import_message, mess)
+                    page_payload["import_message"] = import_message
                     page_payload["doc_links"] = doc_links
                     page_payload["docs_data"] = docs_data
             # fix the title and the label
@@ -2826,8 +2834,8 @@ def process_dir(dir_path, actually_write=True):
 
 #testing
 if __name__ == "__main__":
-#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-D-wiki-20261201.xlsx"
-    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-R-wiki-20261201.xlsx"
-    import_spreadsheet(filepath, True)
-#    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
-#    process_dir(_dir_path)
+#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DAZHO-D-wiki-20261204.xlsx"
+#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-R-wiki-20261201.xlsx"
+#    import_spreadsheet(filepath, True)
+    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
+    process_dir(_dir_path)
