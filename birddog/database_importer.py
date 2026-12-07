@@ -26,6 +26,11 @@ from birddog.abstract_database import And, FailedIO, InvalidFieldValue
 from birddog.log import get_logger
 from birddog.utility import UKR_TO_LAT
 
+try:
+    from pywintypes import com_error as _ExcelComError
+except ImportError:
+    _ExcelComError = ()
+
 DOC_WITHOUT_PAGE_MSG = "Document without a page"
 
 DOC_ONLY_FIELDS_ALL_CAPS = [
@@ -725,6 +730,95 @@ def get_cell_int_value(cell):
     return int(value)
 
 
+class _ExcelDisplayTextWorkbook:
+    """Optionally attach Excel worksheets so cell readers can use Range.Text."""
+
+    _WORKSHEET_ATTR = "_excel_display_worksheet"
+    _MISSING = object()
+
+    def __init__(self, filepath, workbook):
+        self.filepath = filepath
+        self.openpyxl_workbook = workbook
+        self.application = None
+        self.excel_workbook = None
+        self.attached_worksheets = []
+
+    def __enter__(self):
+        try:
+            from win32com.client import DispatchEx
+        except ImportError:
+            return self
+
+        try:
+            self.application = DispatchEx("Excel.Application")
+            self.application.Visible = False
+            self.application.DisplayAlerts = False
+            self.application.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
+            self.excel_workbook = self.application.Workbooks.Open(
+                Filename=os.path.abspath(self.filepath),
+                UpdateLinks=0,
+                ReadOnly=True,
+                IgnoreReadOnlyRecommended=True,
+                AddToMru=False,
+            )
+            for worksheet in self.openpyxl_workbook.worksheets:
+                try:
+                    excel_worksheet = self.excel_workbook.Worksheets(worksheet.title)
+                except _ExcelComError as error:
+                    _logger.warning(
+                        "Could not attach Excel worksheet '%s' for display text: %s",
+                        worksheet.title, error,
+                    )
+                    continue
+                previous = getattr(worksheet, self._WORKSHEET_ATTR, self._MISSING)
+                self.attached_worksheets.append((worksheet, previous))
+                setattr(worksheet, self._WORKSHEET_ATTR, excel_worksheet)
+        except _ExcelComError as error:
+            _logger.warning("Excel display text is unavailable for %s: %s", self.filepath, error)
+            self._cleanup()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self._cleanup()
+
+    def _cleanup(self):
+        for worksheet, previous in reversed(self.attached_worksheets):
+            if previous is self._MISSING:
+                try:
+                    delattr(worksheet, self._WORKSHEET_ATTR)
+                except AttributeError:
+                    pass
+            else:
+                setattr(worksheet, self._WORKSHEET_ATTR, previous)
+        self.attached_worksheets.clear()
+
+        if self.excel_workbook is not None:
+            try:
+                self.excel_workbook.Close(SaveChanges=False)
+            except _ExcelComError as error:
+                _logger.warning("Could not close the Excel workbook: %s", error)
+            self.excel_workbook = None
+        if self.application is not None:
+            try:
+                self.application.Quit()
+            except _ExcelComError as error:
+                _logger.warning("Could not close the Excel application: %s", error)
+            self.application = None
+
+
+def excel_display_text(cell) -> str | None:
+    """Return the cell's rendered text from Excel, or None if Excel is unavailable."""
+    excel_worksheet = getattr(cell.parent, _ExcelDisplayTextWorkbook._WORKSHEET_ATTR, None)
+    if excel_worksheet is None:
+        return None
+    try:
+        text = excel_worksheet.Range(cell.coordinate).Text
+    except _ExcelComError as error:
+        _logger.warning("Could not read Excel display text for cell %s: %s", cell.coordinate, error)
+        return None
+    return str(text) if text is not None else None
+
+
 _DATE_FORMAT_PART_RE = re.compile(r"y+|m+|d+", re.IGNORECASE)
 
 
@@ -756,9 +850,29 @@ def date_cell_as_typed(cell) -> str:
 
 
 def get_filename_cell_value(cell) -> str:
+    display_text = excel_display_text(cell)
+    if display_text is not None:
+        return display_text
     if isinstance(cell.value, (datetime.date, datetime.datetime)):
         return date_cell_as_typed(cell)
     return get_cell_value(cell)
+
+
+def when_transcribed_as_text(cell) -> str:
+    display_text = excel_display_text(cell)
+    if display_text is not None:
+        return display_text
+    value = cell.value
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        number_format = re.sub(r"\[[^]]*]", "", cell.number_format or "").split(";")[0].strip()
+        month_year = re.fullmatch(r"(m{3,4})(\s+)(y{2,4})", number_format, re.IGNORECASE)
+        if month_year:
+            month_format, separator, year_format = month_year.groups()
+            month = value.strftime("%b" if len(month_format) == 3 else "%B")
+            year = value.strftime("%y" if len(year_format) == 2 else "%Y")
+            return f"{month}{separator}{year}"
+        return value.strftime("%Y-%m-%d")
+    return str(value) if value else ""
 
 
 def combine_cell_value(cell1, cell2):
@@ -1667,9 +1781,10 @@ def opus_like_sheet(ws):
 
 
 def add_opus_page(page_table, ws, r, title, url, label, change_date, timestamp, source_type,
-    parent_name, parent_url, level, availability, import_message, anomaly: bool, anomaly_comment: str | None):
+    parent_name, parent_url, level, availability, import_message, anomaly: bool,
+    anomaly_comment: str | None, wiki_spreadsheet: bool):
     
-    import_message, doc_links = get_doc_links(ws, f"B{r}", import_message, url)
+    import_message, doc_links = get_doc_links(ws, f"B{r}", import_message, url, wiki_spreadsheet)
     add_page(
         {
             "title": title,
@@ -1708,7 +1823,7 @@ def add_fund_page_if_necessary(ws, wiki_spreadsheet, archive_title, archive_url,
 
     comments = get_cell_value(ws[f"O{r}"])
     label = general_page_label(latin_title, title, wiki_spreadsheet)
-    import_message, doc_links = get_doc_links(ws, f"B{r}", "", url)
+    import_message, doc_links = get_doc_links(ws, f"B{r}", "", url, wiki_spreadsheet)
     anomaly, anomaly_comment = check_colour(ws, r, "A", "O")
 
     add_page(
@@ -1900,8 +2015,8 @@ def process_fund_sheet(ws, wiki_spreadsheet, archive_url, archive_name, fund_id,
                 necessary_parts, title, ws.title, opus_num_cell_addr)
             label = general_page_label(latin_title, title, wiki_spreadsheet)
             anomaly, anomaly_comment = check_colour(ws, r, 'A', 'O')
-            add_opus_page(page_table, ws, r, title, raw_url, label, change_date, timestamp, source_type,
-                parent_name, fund_url, "opus", availability, curr_import_message, anomaly, anomaly_comment)
+            add_opus_page(page_table, ws, r, title, raw_url, label, change_date, timestamp, source_type, parent_name,
+                fund_url, "opus", availability, curr_import_message, anomaly, anomaly_comment, wiki_spreadsheet)
     return page_table, fund_url
 
 
@@ -2070,8 +2185,9 @@ def process_opus_sheet(ws, wiki_spreadsheet, fund_and_opus_name, fund_and_opus_c
                 if "" == curr_import_message:
                     curr_import_message = f"Volume in {title}"
                     _logger.warning(curr_import_message)
-                add_opus_page(page_table, ws, r, title, raw_url, label, change_date, timestamp, source_type, opus_title,
-                              fund_url, level, availability, curr_import_message, False, None)
+                add_opus_page(page_table, ws, r, title, raw_url, label, change_date, timestamp,
+                    source_type, opus_title, fund_url, level, availability, curr_import_message,
+                    False, None, wiki_spreadsheet)
             else:
                 language, curr_import_message = get_language(ws,
                     f"{chr(comments_col + 8)}{r}", curr_import_message)
@@ -2231,18 +2347,13 @@ def add_case_page(additional_column: bool, possible_hyphen_in_case_num: bool,
     process_code = get_cell_value(ws[f"{chr(ord(case_num_col) + process_code_col_offs)}{r}"], True)  # F
     process_code, curr_import_message = normalize_process_code(process_code, curr_import_message)
 
-    when_transcribed = ws[when_transcribed_cell_addr].value
-    if isinstance(when_transcribed, datetime.datetime):
-        # Adjust the format codes (%m/%d/%Y, %d.%m.%Y, etc.) to match your sheet
-        when_transcribed = when_transcribed.strftime("%Y-%m-%d")
-    else:
-        when_transcribed = str(when_transcribed) if when_transcribed else ""
+    when_transcribed = when_transcribed_as_text(ws[when_transcribed_cell_addr])
 
     doc_type = get_cell_value(ws[f"{chr(ord(case_num_col) + doc_type_col_offs)}{r}"], True)  # D
     doc_type = normalize_doc_type(doc_type)
     description_cell_addr = f"{chr(ord(case_num_col) + description_col_offs)}{r}"
     curr_import_message, doc_links = get_doc_links(
-        ws, description_cell_addr, curr_import_message, raw_url, note_self_link=True)
+        ws, description_cell_addr, curr_import_message, raw_url, note_self_link=wiki_spreadsheet)
     content_code = get_cell_value(ws[f"{chr(ord(case_num_col) + content_code_col_offs)}{r}"], True)  # E
     comments = get_cell_value(ws[comments_cell_addr])
     processor = combine_cell_value(ws[processor_cell_addr1], ws[processor_cell_addr2])
@@ -2511,7 +2622,8 @@ def import_spreadsheet(sw_filepath, actually_write=True):
         else:
             archive_cyrillic_name = archive_name_to_cyrillic(archive_name)
 
-    page_data = process_worksheets(workbook, wiki_spreadsheet, archive_name, archive_cyrillic_name)
+    with _ExcelDisplayTextWorkbook(sw_filepath, workbook):
+        page_data = process_worksheets(workbook, wiki_spreadsheet, archive_name, archive_cyrillic_name)
 
     if not actually_write:
         return
@@ -2835,7 +2947,7 @@ def process_dir(dir_path, actually_write=True):
 #testing
 if __name__ == "__main__":
 #    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DAZHO-D-wiki-20261204.xlsx"
-#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-R-wiki-20261201.xlsx"
-#    import_spreadsheet(filepath, True)
-    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
-    process_dir(_dir_path)
+    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-D-wiki-20261201.xlsx"
+    import_spreadsheet(filepath, True)
+#    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
+#    process_dir(_dir_path)
