@@ -33,6 +33,10 @@ from birddog.wiki import (
     remove_archive_root,
     archive_root_label,
     all_archive_roots,
+    archive_root_redirect,
+    set_archive_root_redirect,
+    find_redirects,
+    sweep_archive_root_redirects,
     refresh_curated_archive_root_labels,
     deduplicate_archive_root_labels,
     mw_page_doc_url,
@@ -1578,6 +1582,7 @@ class TestDynamicArchiveRootRegistry(unittest.TestCase):
                 "label": "ProbeLabel",
                 "description": "",
                 "url": page_url_from_title(self._PROBE_TITLE),
+                "redirect_to": None,
             },
             entries,
         )
@@ -1618,6 +1623,103 @@ class TestDynamicArchiveRootRegistry(unittest.TestCase):
         remove_archive_root(self._PROBE_TITLE)
 
         self.assertEqual(archive_root_label(other), "SiblingLabel")
+
+    # -- redirect marks (issue #173) --
+
+    _REDIRECT_TARGET = "Архів:__RedirectTarget__"
+
+    def test_set_archive_root_redirect_marks_and_clears(self):
+        register_archive_root(self._PROBE_TITLE, label="ProbeLabel")
+        self.assertIsNone(archive_root_redirect(self._PROBE_TITLE))
+
+        self.assertTrue(set_archive_root_redirect(self._PROBE_TITLE, self._REDIRECT_TARGET))
+        self.assertEqual(archive_root_redirect(self._PROBE_TITLE), self._REDIRECT_TARGET)
+
+        self.assertTrue(set_archive_root_redirect(self._PROBE_TITLE, None))
+        self.assertIsNone(archive_root_redirect(self._PROBE_TITLE))
+        # label survives both changes
+        self.assertEqual(archive_root_label(self._PROBE_TITLE), "ProbeLabel")
+
+    def test_set_archive_root_redirect_is_a_no_op_for_an_unregistered_title(self):
+        self.assertFalse(set_archive_root_redirect("Архів:__NeverRegistered__", self._REDIRECT_TARGET))
+
+    def test_redirect_mark_persists_across_a_fresh_cache_load(self):
+        import birddog.wiki as wiki_mod
+        register_archive_root(self._PROBE_TITLE, label="ProbeLabel")
+        set_archive_root_redirect(self._PROBE_TITLE, self._REDIRECT_TARGET)
+
+        wiki_mod._archive_roots_cache = None  # force a reload from the KV store
+        self.assertEqual(archive_root_redirect(self._PROBE_TITLE), self._REDIRECT_TARGET)
+
+    def test_re_registering_keeps_the_redirect_mark(self):
+        # the tracker re-registers every root-shaped title it holds on each
+        # startup -- that must not wipe the mark (or the entry)
+        register_archive_root(self._PROBE_TITLE, label="ProbeLabel")
+        set_archive_root_redirect(self._PROBE_TITLE, self._REDIRECT_TARGET)
+
+        register_archive_root(self._PROBE_TITLE)
+
+        self.assertEqual(archive_root_redirect(self._PROBE_TITLE), self._REDIRECT_TARGET)
+
+    def test_all_archive_roots_includes_redirects_with_target(self):
+        register_archive_root(self._PROBE_TITLE, label="ProbeLabel")
+        set_archive_root_redirect(self._PROBE_TITLE, self._REDIRECT_TARGET)
+
+        entry = next(e for e in all_archive_roots() if e["title"] == self._PROBE_TITLE)
+
+        self.assertEqual(entry["redirect_to"], self._REDIRECT_TARGET)
+
+    def test_sweep_sets_and_clears_marks(self):
+        stays = "Архів:__SweepStays__"
+        becomes_real = "Архів:__SweepBecomesReal__"
+        register_archive_root(self._PROBE_TITLE, label="ProbeLabel")
+        register_archive_root(stays, label="Stays")
+        register_archive_root(becomes_real, label="BecomesReal")
+        set_archive_root_redirect(becomes_real, self._REDIRECT_TARGET)
+
+        with patch("birddog.wiki.find_redirects",
+                   return_value={self._PROBE_TITLE: self._REDIRECT_TARGET}) as mock_find:
+            changed = sweep_archive_root_redirects()
+
+        self.assertEqual(changed, 2)
+        self.assertNotIn(ROOT_HUB_TITLE, mock_find.call_args.args[0])
+        self.assertEqual(archive_root_redirect(self._PROBE_TITLE), self._REDIRECT_TARGET)
+        self.assertIsNone(archive_root_redirect(becomes_real))
+        self.assertIsNone(archive_root_redirect(stays))
+
+    def test_sweep_failure_leaves_marks_alone(self):
+        register_archive_root(self._PROBE_TITLE, label="ProbeLabel")
+        set_archive_root_redirect(self._PROBE_TITLE, self._REDIRECT_TARGET)
+
+        with patch("birddog.wiki.find_redirects", side_effect=RuntimeError("API down")):
+            with self.assertRaises(RuntimeError):
+                sweep_archive_root_redirects()
+
+        self.assertEqual(archive_root_redirect(self._PROBE_TITLE), self._REDIRECT_TARGET)
+
+
+class TestFindRedirects(unittest.TestCase):
+    def test_maps_normalized_titles_back_to_canonical(self):
+        # the API reports titles with spaces; callers use underscores
+        response = {"query": {
+            "normalized": [{"from": "Архів:Перепис_Богодухова_(1667)",
+                            "to": "Архів:Перепис Богодухова (1667)"}],
+            "redirects": [{"from": "Архів:Перепис Богодухова (1667)",
+                           "to": "Архів:РДАДА/1209/1/43"}],
+            "pages": {"1": {"title": "Архів:РДАДА/1209/1/43"},
+                      "2": {"title": "Архів:ДАДнО"}},
+        }}
+        with patch("birddog.wiki.fetch_url", return_value=response) as mock_fetch:
+            result = find_redirects(["Архів:Перепис_Богодухова_(1667)", "Архів:ДАДнО"])
+
+        self.assertEqual(result, {"Архів:Перепис_Богодухова_(1667)": "Архів:РДАДА/1209/1/43"})
+        self.assertEqual(mock_fetch.call_args.kwargs["data"]["redirects"], 1)
+
+    def test_batches_requests(self):
+        titles = [f"Архів:__Batch{i}__" for i in range(120)]
+        with patch("birddog.wiki.fetch_url", return_value={"query": {}}) as mock_fetch:
+            self.assertEqual(find_redirects(titles), {})
+        self.assertEqual(mock_fetch.call_count, 3)
 
 
 # ── get_all_pages ───────────────────────────────────────────────────────────

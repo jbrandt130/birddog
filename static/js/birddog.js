@@ -1109,6 +1109,10 @@ async function populate_archive_select() {
     function populate_archive_select_dropdown(archive_list) {
         archive_select.innerHTML = '<option value="-1" selected>Select an archive...</option>';
         archive_list.forEach((archive, index) => {
+            // a redirect entry has nothing of its own to browse; its target
+            // is listed under its own entry (value stays the index into the
+            // full list, which update_archive_select() relies on)
+            if (archive.redirect_to) return;
             const option = document.createElement('option');
             option.value = index;
             option.textContent = archive.label;
@@ -1160,9 +1164,19 @@ function render_archives_table() {
                    <i class="bi bi-arrow-up-square"></i>
                </button>`
             : '';
+        // redirect entries stay listed (greyed, with their target) so admins
+        // can see why they exist; clicking one opens the target page
+        const redirect_to = archive.redirect_to;
+        let title_cell = escape_attr(archive.title);
+        if (redirect_to) {
+            const target = find_archive(redirect_to);
+            const target_text = target ? `${target.label} (${redirect_to})` : redirect_to;
+            title_cell += `<br><span class="badge text-bg-secondary">redirect</span> &rarr; ${escape_attr(target_text)}`;
+        }
         const row = `
-            <tr data-title="${escape_attr(archive.title)}" style="cursor: pointer;" onclick="open_archive_row(this)">
-                <td style="word-break: break-word;">${escape_attr(archive.title)}</td>
+            <tr data-title="${escape_attr(archive.title)}" data-open-title="${escape_attr(redirect_to || archive.title)}"
+                class="${redirect_to ? 'text-body-secondary' : ''}" style="cursor: pointer;" onclick="open_archive_row(this)">
+                <td style="word-break: break-word;">${title_cell}</td>
                 <td style="word-break: break-word;">${label_cell}</td>
                 <td style="word-break: break-word;">${description_cell}</td>
                 <td>
@@ -1178,7 +1192,7 @@ function render_archives_table() {
 }
 
 function open_archive_row(row) {
-    const title = row.dataset.title;
+    const title = row.dataset.openTitle || row.dataset.title;
     load_page_by_title(title);
     show_tab('nav-browse-tab');
 }
@@ -1386,6 +1400,8 @@ async function populate_watchlist_archive_select(archives) {
         archive_select.appendChild(hub_option);
 
         archives.forEach(archive => {
+            // watching a redirect only covers the redirect page itself
+            if (archive.redirect_to) return;
             const option = document.createElement('option');
             option.value = archive.title;
             option.textContent = archive.label;

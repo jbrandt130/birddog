@@ -50,6 +50,8 @@ When you open a changed page, the RESOLVE PENDING badge shows it still has an un
 
 The **Archives** tab lists every archive Birddog knows about. Click a row to open it in Browse Wiki, or **View Source** to open it on WikiSource. Site admins can edit the label and description here; see [Site Administration](admin.md).
 
+An archive page that now just redirects to another page is listed greyed out with a **redirect** badge and its target. Clicking it opens the target. Redirects are left out of the archive lists in Browse Wiki and the watchlist **Add** dialog, since watching a redirect would only cover the redirect page itself; watch its target instead. Birddog rechecks for redirects about once an hour.
+
 ## Exporting a spreadsheet
 
 ![Export dialog](images/export_modal.png)

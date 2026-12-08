@@ -299,9 +299,89 @@ def remove_archive_root(title):
     del _archive_roots_cache[title]
     return True
 
+def archive_root_redirect(title):
+    """The title a registered root redirects to, or None (not a redirect, or
+    not registered)."""
+    title = canonicalize_title(title)
+    if _archive_roots_cache is None:
+        _load_archive_roots()
+    entry = _archive_roots_cache.get(title)
+    return entry.get("redirect_to") if entry else None
+
+def set_archive_root_redirect(title, redirect_to):
+    """Mark an already-registered root as a redirect to redirect_to, or clear
+    the mark with redirect_to=None. Redirect roots stay registered rather
+    than being removed: the tracker re-registers every root-shaped title it
+    holds on each startup (PageTracker._load_cache), and recent changes are
+    fetched with rcshow=!redirect, so a removed redirect would simply come
+    back, and the edit that turned a page into a redirect never reaches the
+    tracker at all. Keeping the entry, marked, makes that re-registration a
+    harmless no-op. Returns False (no-op) if the title isn't registered."""
+    title = canonicalize_title(title)
+    if _archive_roots_cache is None:
+        _load_archive_roots()
+    entry = _archive_roots_cache.get(title)
+    if entry is None:
+        return False
+    redirect_to = canonicalize_title(redirect_to) if redirect_to else None
+    if entry.get("redirect_to") == redirect_to:
+        return True
+    updated = dict(entry)
+    if redirect_to:
+        updated["redirect_to"] = redirect_to
+    else:
+        updated.pop("redirect_to", None)
+    _archive_roots_kv.insert(_ARCHIVE_ROOTS_NAMESPACE, title, json.dumps(updated))
+    _archive_roots_cache[title] = updated
+    return True
+
+def find_redirects(titles, batch_size=50):
+    """Ask the archive wiki which of titles are redirects. Returns
+    {title: target title} for the redirects only, both canonicalized. Titles
+    that are missing or not redirects are left out. Raises on a failed API
+    call, so a caller never mistakes an outage for "no redirects"."""
+    result = {}
+    titles = list(titles)
+    for i in range(0, len(titles), batch_size):
+        batch = titles[i:i + batch_size]
+        response = fetch_url(API_URL, data={
+            "action": "query",
+            "format": "json",
+            "redirects": 1,
+            "titles": "|".join(batch),
+        }, return_json=True, method="POST")
+        query = response.get("query", {})
+        for redirect in query.get("redirects", []):
+            # "from" is the wiki's normalized form (spaces, not underscores),
+            # so canonicalize both ends before matching our titles
+            result[canonicalize_title(redirect["from"])] = canonicalize_title(redirect["to"])
+    return result
+
+def sweep_archive_root_redirects():
+    """Re-check every registered root (except the hub) against the wiki and
+    set or clear its redirect mark. Needed because the tracker never sees a
+    page turn into a redirect (rcshow=!redirect), and catches the reverse
+    too: a redirect that becomes a real archive again. Returns the number of
+    entries whose mark changed."""
+    if _archive_roots_cache is None:
+        _load_archive_roots()
+    titles = [t for t in _archive_roots_cache if t != ROOT_HUB_TITLE]
+    redirects = find_redirects(titles)
+    changed = 0
+    for title in titles:
+        target = redirects.get(title)
+        if _archive_roots_cache[title].get("redirect_to") != target:
+            set_archive_root_redirect(title, target)
+            _logger.info(f"archive root {title!r}: redirect_to={target!r}")
+            changed += 1
+    return changed
+
 def all_archive_roots():
-    """All discovered archive roots as {title, label, description, url},
-    sorted by label. Excludes ROOT_HUB_TITLE itself -- it's reachable via the
+    """All discovered archive roots as {title, label, description, url,
+    redirect_to}, sorted by label. redirect_to is the target title for a
+    root that is now a redirect, else None; redirect roots are included so
+    the Archives tab can show them, and the client leaves them out of its
+    archive pickers. Excludes ROOT_HUB_TITLE itself -- it's reachable via the
     permanent breadcrumb home icon, not the archive picker."""
     if _archive_roots_cache is None:
         _load_archive_roots()
@@ -311,6 +391,7 @@ def all_archive_roots():
             "label": entry["label"],
             "description": entry.get("description", ""),
             "url": page_url_from_title(title),
+            "redirect_to": entry.get("redirect_to"),
         }
         for title, entry in _archive_roots_cache.items()
         if title != ROOT_HUB_TITLE
