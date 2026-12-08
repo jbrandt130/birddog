@@ -762,7 +762,10 @@ PROFILES: Dict[str, HostProfile] = {
         transient_cooldown_s=(0.3, 0.9),
         burst_error_window_s=30.0, burst_error_threshold=3, burst_md=0.7, burst_cooldown_s=(2.0, 5.0),
         max_in_flight=4,
-        target_rps=100.0 / 60.0, target_capacity=500.0,
+        # TEMPORARY (2026-12-08): raised from 100.0 / 60.0 to drain the DACHKO
+        # deep update. The cycle had ~3.04M calls left until the Dec 14 reset;
+        # 4/s flat out to then is ~1.8M. Revert to 100.0 / 60.0 before Dec 14.
+        target_rps=4.0, target_capacity=500.0,
         # web requests get their own slots and skip the budget (see
         # set_interactive), so pages don't queue behind a deep update
         interactive_in_flight=2,
