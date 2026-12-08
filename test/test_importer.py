@@ -9,8 +9,10 @@ from birddog.database_importer import (
     add_page,
     canonical_wiki_url,
     check_redlink,
+    check_colour,
     commons_file_url_from_upload,
     date_cell_as_typed,
+    excel_display_text,
     get_filename_cell_value,
     merge_descriptions,
     doc_link_availability,
@@ -22,6 +24,7 @@ from birddog.database_importer import (
     is_url_redlinked,
     link_pages_to_docs,
     title_from_transliterated_link,
+    when_transcribed_as_text,
     map_old_doc_type,
     map_old_process_code,
     new_codes_from_old,
@@ -424,6 +427,72 @@ class TestCaseRowWithoutFile(unittest.TestCase):
         self.assertNotIn("self-link record", page["import_message"])
 
 
+class TestExcelDisplayText(unittest.TestCase):
+    def test_reads_range_text_when_excel_sheet_is_attached(self):
+        from openpyxl import Workbook
+
+        cell = Workbook().active["N8"]
+        cell.value = datetime.datetime(2026, 3, 1)
+        excel_sheet = mock.Mock()
+        excel_sheet.Range.return_value.Text = "March 2026"
+        cell.parent._excel_display_worksheet = excel_sheet
+
+        self.assertEqual(excel_display_text(cell), "March 2026")
+        excel_sheet.Range.assert_called_once_with("N8")
+
+    def test_import_values_prefer_excel_display_text(self):
+        from openpyxl import Workbook
+
+        ws = Workbook().active
+        ws["H22"] = datetime.datetime(2016, 1, 2)
+        ws["H22"].number_format = "m-d-yy"
+        ws["N8"] = datetime.datetime(2026, 3, 1)
+        ws["N8"].number_format = "mmm yyyy"
+        excel_sheet = mock.Mock()
+
+        def display_for_cell(address):
+            cell_range = mock.Mock()
+            cell_range.Text = {"H22": "01/02/2016", "N8": "March 2026"}[address]
+            return cell_range
+
+        excel_sheet.Range.side_effect = display_for_cell
+        ws._excel_display_worksheet = excel_sheet
+
+        self.assertEqual(get_filename_cell_value(ws["H22"]), "01/02/2016")
+        self.assertEqual(when_transcribed_as_text(ws["N8"]), "March 2026")
+
+    def test_file_import_context_opens_and_closes_excel(self):
+        from types import ModuleType
+
+        from openpyxl import Workbook
+
+        from birddog import database_importer as di
+
+        ws = Workbook().active
+        ws["N8"] = datetime.datetime(2026, 3, 1)
+        excel_sheet = mock.Mock()
+        excel_sheet.Range.return_value.Text = "March 2026"
+        excel_workbook = mock.Mock()
+        excel_workbook.Worksheets.return_value = excel_sheet
+        application = mock.Mock()
+        application.Workbooks.Open.return_value = excel_workbook
+        client_module = ModuleType("win32com.client")
+        client_module.DispatchEx = mock.Mock(return_value=application)
+        win32com_module = ModuleType("win32com")
+        win32com_module.__path__ = []
+
+        with mock.patch.dict("sys.modules", {
+            "win32com": win32com_module,
+            "win32com.client": client_module,
+        }):
+            with di._ExcelDisplayTextWorkbook("test.xlsx", ws.parent):
+                self.assertEqual(excel_display_text(ws["N8"]), "March 2026")
+
+        excel_workbook.Close.assert_called_once_with(SaveChanges=False)
+        application.Quit.assert_called_once_with()
+        self.assertFalse(hasattr(ws, "_excel_display_worksheet"))
+
+
 class TestFilenameStoredAsDate(unittest.TestCase):
     """A filename like 1-2-16 that the spreadsheet turned into a date (DACHKO 1-2, H22)."""
 
@@ -514,7 +583,7 @@ class TestNoLinkCaseRow(unittest.TestCase):
     _FUND = "https://kherson.archives.gov.ua/fond-r-434/"
     _PAGE = f"{_WS}/wiki/Архів:ДАХЕО-Р/R-434/1/44"
 
-    def _pages(self):
+    def _pages(self, when_transcribed=None):
         from openpyxl import Workbook
         from birddog import database_importer as di
         ws = Workbook().active
@@ -541,6 +610,9 @@ class TestNoLinkCaseRow(unittest.TestCase):
         ws["G8"] = "PDF created by combining 2 links: https://x/fr434_1_44_1.pdf + https://x/fr434_1_44_2.pdf"
         ws["H8"] = "R-434-1-44"
         ws["J8"] = 400
+        if when_transcribed is not None:
+            ws["N8"] = when_transcribed
+            ws["N8"].number_format = "mmm yyyy"
         ws["A9"] = 45.0
         ws["B9"] = "Case 45"
         change_date_col = di.find_header_in_row(ws, 1, "I", "Z", di.CHANGE_DATE_HDR)
@@ -562,6 +634,10 @@ class TestNoLinkCaseRow(unittest.TestCase):
         self.assertEqual(doc.get_field("OLD_process_code"), "P1")
         self.assertEqual(doc.get_field("filename"), "R-434-1-44")
         self.assertEqual(doc.get_field("pages_processed"), 400)
+
+    def test_when_transcribed_keeps_displayed_month_and_year(self):
+        page = self._pages(datetime.datetime(2026, 3, 1))["ДАХЕО-Р/R-434/1/44"]
+        self.assertEqual(page["docs_data"][0].get_field("when_transcribed"), "Mar 2026")
 
     def test_row_without_values_is_a_page_without_documents(self):
         page = self._pages()["ДАХЕО-Р/R-434/1/45"]
@@ -666,3 +742,93 @@ class TestLinkPagesToDocs(unittest.TestCase):
         db = _LinkDB()
         link_pages_to_docs(db, {})
         self.assertEqual(db.calls, [])
+
+
+class TestCheckColour(unittest.TestCase):
+    def setUp(self):
+        from openpyxl import Workbook
+
+        self.ws = Workbook().active
+
+    def test_returns_false_when_cells_have_no_color(self):
+        self.ws["A3"] = "plain"
+
+        self.assertEqual(check_colour(self.ws, 3, "A", 3), (False, "no background color or colored text found"))
+
+    def test_reports_background_color_and_cell(self):
+        from openpyxl.styles import PatternFill
+
+        self.ws["B3"] = "filled"
+        self.ws["B3"].fill = PatternFill(fill_type="solid", fgColor="FFFF0000")
+
+        self.assertEqual(check_colour(self.ws, 3, "A", 3),
+                         (True, "background color found in cell B3: rgb FFFF0000 (red)"))
+
+    def test_reports_blue_background_color(self):
+        from openpyxl.styles import PatternFill
+
+        self.ws["B3"].fill = PatternFill(fill_type="solid", fgColor="FF0000FF")
+
+        self.assertEqual(check_colour(self.ws, 3, "B", "B"),
+                         (True, "background color found in cell B3: rgb FF0000FF (blue)"))
+
+    def test_names_the_closest_color_for_an_rgb_shade(self):
+        from openpyxl.styles import PatternFill
+
+        self.ws["B3"].fill = PatternFill(fill_type="solid", fgColor="FFFF0100")
+
+        self.assertEqual(check_colour(self.ws, 3, "A", 3),
+                         (True, "background color found in cell B3: rgb FFFF0100 (red)"))
+
+    def test_ignores_neutral_and_near_black_colors(self):
+        from openpyxl.styles import Font, PatternFill
+
+        for column, rgb in zip(("A", "B", "C"), ("FF202122", "FF808080", "FF101010")):
+            self.ws[f"{column}3"].fill = PatternFill(fill_type="solid", fgColor=rgb)
+            self.assertEqual(check_colour(self.ws, 3, column, column),
+                             (False, "no background color or colored text found"))
+
+        self.ws["D3"] = "muted"
+        self.ws["D3"].font = Font(color="FF202122")
+        self.assertEqual(check_colour(self.ws, 3, "D", "D"),
+                         (False, "no background color or colored text found"))
+
+    def test_ignores_indexed_font_color_when_workbook_palette_maps_it_to_black(self):
+        from openpyxl.styles import Color, Font
+
+        self.ws["A3"] = "black"
+        self.ws["A3"].font = Font(color=Color(indexed=10))
+        indexed_colors = list(self.ws.parent._colors)
+        indexed_colors[10] = "FF000000"
+        self.ws.parent._colors = tuple(indexed_colors)
+
+        self.assertEqual(check_colour(self.ws, 3, "A", "A"),
+                         (False, "no background color or colored text found"))
+
+    def test_reports_indexed_font_color_when_workbook_palette_maps_it_to_red(self):
+        from openpyxl.styles import Color, Font
+
+        self.ws["A3"] = "red"
+        self.ws["A3"].font = Font(color=Color(indexed=10))
+
+        self.assertEqual(check_colour(self.ws, 3, "A", "A"),
+                         (True, "colored text found in the cell A3: 'red', color indexed 10"))
+
+    def test_ignores_blue_font_colors(self):
+        from openpyxl.styles import Color, Font
+
+        colors = (
+            Color(rgb="FF0000FF"),
+            Color(rgb="FF0563C1"),
+            Color(indexed=12),
+            Color(theme=10),
+        )
+        for column, color in zip(("A", "B", "C", "D"), colors):
+            self.ws[f"{column}3"] = "hyperlink"
+            self.ws[f"{column}3"].font = Font(color=color)
+
+            with self.subTest(color=color.type):
+                self.assertEqual(
+                    check_colour(self.ws, 3, column, column),
+                    (False, "no background color or colored text found"),
+                )

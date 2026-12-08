@@ -1,3 +1,7 @@
+import sys
+# Force Python to remove the broken Jupyter path from its search memory
+sys.path = [p for p in sys.path if "venv-jupyter" not in p]
+
 import json
 import os
 import re
