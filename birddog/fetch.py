@@ -183,6 +183,12 @@ def _retry_after_hint(response) -> Optional[float]:
 #   Interactive calls (see set_interactive) are not held back by it, but
 #   still count against it.
 #
+# boost_target_rps / boost_until
+#   Optional temporary target_rps that applies until boost_until (a wall-clock
+#   epoch time, time.time()), then reverts to target_rps by itself -- e.g. to
+#   spend the unused part of a monthly quota before it resets, with no deploy
+#   needed to turn it off. Ignored when target_rps is None.
+#
 # target_capacity
 #   Token bucket capacity (number of requests) for the target_rps budget
 #   bucket. Bounds how large a burst can be taken against the long-term
@@ -226,9 +232,21 @@ class HostProfile:
     # long-term average budget cap (independent of AIMD rate_rps); see above
     target_rps: Optional[float] = None
     target_capacity: float = 0.0
+    boost_target_rps: Optional[float] = None
+    boost_until: Optional[float] = None
 
     # concurrency slots reserved for interactive calls; see above
     interactive_in_flight: int = 0
+
+    def target_rps_at(self, wall: Optional[float] = None) -> Optional[float]:
+        """target_rps in effect at wall-clock time wall (default: now):
+        boost_target_rps until boost_until, target_rps otherwise."""
+        if self.target_rps is None:
+            return None
+        if self.boost_target_rps is not None and self.boost_until is not None:
+            if (time.time() if wall is None else wall) < self.boost_until:
+                return self.boost_target_rps
+        return self.target_rps
 
 # HostState field reference
 #
@@ -447,7 +465,7 @@ class AdaptiveThrottle:
             st.last_ts = now
 
     def _refill_budget(self, st: HostState, now: float) -> None:
-        target_rps = st.profile.target_rps
+        target_rps = st.profile.target_rps_at()
         if target_rps is None:
             return
         dt = now - st.budget_last_ts
@@ -487,7 +505,7 @@ class AdaptiveThrottle:
                         self._refill(st, now)
                         self._refill_budget(st, now)
 
-                        target_rps = st.profile.target_rps
+                        target_rps = st.profile.target_rps_at()
                         has_primary = st.tokens >= 1.0
                         # interactive calls are counted against the budget
                         # but never wait for it
@@ -635,7 +653,7 @@ class AdaptiveThrottle:
                     "tokens": st.tokens,
                     "blocked_for_s": max(0.0, st.blocked_until - now),
                     "max_in_flight": st.profile.max_in_flight,
-                    "target_rps": st.profile.target_rps,
+                    "target_rps": st.profile.target_rps_at(),
                     "budget_tokens": (st.budget_tokens if st.profile.target_rps is not None else None),
                 }
                 for hk, st in self._hosts.items()
@@ -658,7 +676,7 @@ class AdaptiveThrottle:
                 st = self._hosts[hk]
                 elapsed = now - st.completed_since
                 actual_rps = st.completed / max(elapsed, 1e-9)
-                target_rps = st.profile.target_rps
+                target_rps = st.profile.target_rps_at()
                 budget_s = (st.budget_tokens / target_rps) if target_rps else None
                 rows.append((
                     hk,
@@ -762,10 +780,15 @@ PROFILES: Dict[str, HostProfile] = {
         transient_cooldown_s=(0.3, 0.9),
         burst_error_window_s=30.0, burst_error_threshold=3, burst_md=0.7, burst_cooldown_s=(2.0, 5.0),
         max_in_flight=4,
-        # TEMPORARY (2026-12-08): raised from 100.0 / 60.0 to drain the DACHKO
-        # deep update. The cycle had ~3.04M calls left until the Dec 14 reset;
-        # 4/s flat out to then is ~1.8M. Revert to 100.0 / 60.0 before Dec 14.
-        target_rps=4.0, target_capacity=500.0,
+        target_rps=100.0 / 60.0, target_capacity=500.0,
+        # Optional boost to spend the unused part of a billing cycle, which
+        # resets on the 14th of each month. Safe rate: (5M - calls used) /
+        # seconds left in the cycle, with margin for local scripts and
+        # interactive calls (they count against the cap too). Past
+        # boost_until it does nothing, so an expired boost can stay here.
+        # 2026-12-08: 4/s for the DACHKO deep update with ~3.04M calls left;
+        # ends 2026-12-13 23:59 MST (2026-12-14 06:59 UTC).
+        boost_target_rps=4.0, boost_until=1797231540.0,
         # web requests get their own slots and skip the budget (see
         # set_interactive), so pages don't queue behind a deep update
         interactive_in_flight=2,
