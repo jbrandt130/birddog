@@ -13,8 +13,9 @@ IMPORTS"):
     base has it), B4 (as text, all links), D3 (all links), I3 (comment); other
     header links are reported
   - overview and fund sheets: column O comments
-  - opus sheets: column G comments; column N (when transcribed) as the text
-    shown in the cell, not as a date
+  - opus sheets: column G comments; columns H/K (file names) and N (when
+    transcribed) as the text shown in the cell, a date rendered through the
+    cell's number format
 
 Records are matched by url: the page by the row's case/opus/fund link (column
 A), the document by the description link (column B). Nothing is written.
@@ -84,12 +85,45 @@ def text(value):
     return str(value).strip()
 
 
-def expected_when_transcribed(value):
-    """Column N as the importer stores it: a date cell as YYYY-MM-DD (the
-    sheet's display format is not kept), anything else as its text."""
-    if isinstance(value, (datetime.date, datetime.datetime)):
+_FORMAT_TOKEN_RE = re.compile(r'"[^"]*"|\\.|y+|m+|d+|.', re.IGNORECASE)
+
+
+def date_as_displayed(value, number_format):
+    """A date cell's text as the sheet shows it, rendered from its number
+    format: "mmm yyyy" -> "Mar 2026", "m-d-yy" -> "1-2-16" (a file name the
+    sheet turned into a date). A format without a day, month or year part, or
+    one with a time part, gives YYYY-MM-DD."""
+    fmt = re.sub(r"\[[^]]*]", "", number_format or "").split(";")[0].replace("@", "")
+    tokens = _FORMAT_TOKEN_RE.findall(fmt)
+    kinds = {t[0].lower() for t in tokens if re.fullmatch(r"y+|m+|d+", t, re.IGNORECASE)}
+    if not kinds or re.search(r"[hs]|am/pm", fmt, re.IGNORECASE):
         return value.strftime("%Y-%m-%d")
-    return text(value)
+    out = []
+    for t in tokens:
+        kind, n = t[0].lower(), len(t)
+        if kind == "y" and t.isalpha():
+            out.append(f"{value.year % 100:02d}" if n <= 2 else str(value.year))
+        elif kind == "m" and t.isalpha():
+            out.append({1: str(value.month), 2: f"{value.month:02d}",
+                        3: value.strftime("%b")}.get(n, value.strftime("%B")))
+        elif kind == "d" and t.isalpha():
+            out.append({1: str(value.day), 2: f"{value.day:02d}",
+                        3: value.strftime("%a")}.get(n, value.strftime("%A")))
+        elif t.startswith('"'):
+            out.append(t[1:-1])
+        elif t.startswith("\\"):
+            out.append(t[1:])
+        else:
+            out.append(t)
+    return "".join(out)
+
+
+def displayed(cell):
+    """A cell's value as the text the sheet shows: dates through their number
+    format, everything else as text()."""
+    if isinstance(cell.value, (datetime.date, datetime.datetime)):
+        return date_as_displayed(cell.value, cell.number_format)
+    return text(cell.value)
 
 
 def cell_links(cell):
@@ -426,7 +460,7 @@ def check_doc_values(ws, r, values, doc, f):
         f.add("G comment differs", ws, values["comments"].coordinate,
               text(values["comments"].value), doc.get("comments"), url)
 
-    files = [text(values[k].value) for k in ("file1", "file2") if k in values and text(values[k].value)]
+    files = [displayed(values[k]) for k in ("file1", "file2") if k in values and text(values[k].value)]
     if files and set(files) - set(text(doc.get("filename")).split(",")):
         f.add("H/K file name differs", ws, values.get("file1", values.get("file2")).coordinate,
               ",".join(files), doc.get("filename"), url)
@@ -447,7 +481,7 @@ def check_doc_values(ws, r, values, doc, f):
 
     n = values.get("transcribed")
     if n is not None and n.value is not None:
-        expected = expected_when_transcribed(n.value)
+        expected = displayed(n)
         stored = text(doc.get("when_transcribed"))
         if stored != expected:
             f.add("N when transcribed differs", ws, n.coordinate, expected, stored, url)
