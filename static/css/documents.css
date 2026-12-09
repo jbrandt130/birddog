@@ -103,3 +103,5 @@ body.dt-resizing, body.dt-resizing * { cursor: col-resize !important; user-selec
 
 /* process-code filter: tight toggle buttons acting as a radio group */
 #nav-documents .dt-pc-group .btn { --bs-btn-padding-y: .15rem; --bs-btn-padding-x: .5rem; --bs-btn-font-size: .8rem; }
+/* filter rows: one label column, so every row's controls start at the same x */
+#nav-documents .dt-filter-label { flex: 0 0 6.5rem; }
