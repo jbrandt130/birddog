@@ -257,9 +257,12 @@ function renderFilters() {
   $("dt-pc-label").hidden = $("dt-pc-filter").hidden = !showCodes;
   $("dt-pc-row").classList.toggle("d-none", !showCodes);
   const pcDesc = c => (PROCESS_CODES[c] || {}).d || "No process code";
-  // a row of tight toggle buttons that behave as a radio group
+  // a row of tight toggle buttons that behave as a radio group, in the
+  // user's order (user, 2026-12-09); "(blank)" and anything unlisted last
+  const PC_BUTTON_ORDER = ["new", "check", "save", "reject", "defer", "postpone", "review", "escalate"];
+  const rank = c => { const i = PC_BUTTON_ORDER.indexOf(c); return i < 0 ? PC_BUTTON_ORDER.length + (c ? 0 : 1) : i; };
   const grp = $("dt-pc-filter");
-  grp.innerHTML = codes.map(c => {
+  grp.innerHTML = [...codes].sort((a, b) => rank(a) - rank(b)).map(c => {
     const id = `dt-pcf-${c || "blank"}`;
     return `<input type="radio" class="btn-check" name="dt-pcf" id="${esc(id)}" value="${esc(c)}" autocomplete="off" ${prefs.pcFilter === c ? "checked" : ""}>
       <label class="btn btn-outline-primary" for="${esc(id)}" title="${esc(pcDesc(c))}">${esc(codeName(c))}</label>`;
