@@ -568,9 +568,11 @@
           <input class="form-check-input ms-0 me-1" type="checkbox" id="dt-anomaly-only">
           <label class="form-check-label small" for="dt-anomaly-only"><i class="bi bi-exclamation-triangle-fill text-danger"></i> Anomalies only</label>
         </div>
-        <!-- conditional (save list only), so it goes last -->
-        <label class="small fw-semibold" id="dt-ss-label" for="dt-ss-filter" hidden>Save status</label>
-        <select class="form-select form-select-sm w-auto" id="dt-ss-filter" hidden></select>
+      </div>
+      <!-- save status: a third row, only while the save list is shown -->
+      <div class="d-flex flex-wrap align-items-center gap-3 d-none" id="dt-ss-row">
+        <span class="small fw-semibold" id="dt-ss-label">Save status</span>
+        <div class="btn-group btn-group-sm dt-pc-group" id="dt-ss-filter" role="radiogroup" aria-labelledby="dt-ss-label"></div>
       </div>
     </div>
   </div>

@@ -272,12 +272,18 @@ function renderFilters() {
     guard(() => { prefs.pcFilter = r.value; savePrefs(); reload(); }, renderFilters));
   // save status: only for the save list (only doc_admin sees save documents)
   const showSave = showCodes && prefs.pcFilter === "save";
-  $("dt-ss-label").hidden = $("dt-ss-filter").hidden = !showSave;
+  $("dt-ss-row").classList.toggle("d-none", !showSave);
   if (showSave) {
+    // tight toggle buttons acting as a radio group, like the process codes
     const ss = $("dt-ss-filter"), cur = prefs.saveFilter === null || prefs.saveFilter === undefined ? "*" : prefs.saveFilter;
     const opts = [["*", "any", "Every save status"], ...Object.entries(SAVE_STATUSES).map(([k, d]) => [k, k, d]), ["", "(blank)", "No save status (e.g. imported, already saved)"]];
-    ss.innerHTML = opts.map(([v, t, d]) => `<option value="${esc(v)}" title="${esc(d)}" ${cur === v ? "selected" : ""}>${esc(t)}</option>`).join("");
-    ss.onchange = () => guard(() => { prefs.saveFilter = ss.value === "*" ? null : ss.value; savePrefs(); reload(); }, renderFilters);
+    ss.innerHTML = opts.map(([v, t, d]) => {
+      const id = `dt-ssf-${v === "*" ? "any" : v || "blank"}`;
+      return `<input type="radio" class="btn-check" name="dt-ssf" id="${esc(id)}" value="${esc(v)}" autocomplete="off" ${cur === v ? "checked" : ""}>
+        <label class="btn btn-outline-primary" for="${esc(id)}" title="${esc(d)}">${esc(t)}</label>`;
+    }).join("");
+    ss.querySelectorAll('input[name="dt-ssf"]').forEach(r => r.onchange = () =>
+      guard(() => { prefs.saveFilter = r.value === "*" ? null : r.value; savePrefs(); reload(); }, renderFilters));
   }
   // doc type: any, or one of the options (for every user)
   if (prefs.docTypeFilter && !DOC_TYPES.includes(prefs.docTypeFilter)) prefs.docTypeFilter = null;
