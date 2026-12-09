@@ -318,7 +318,9 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
             continue
         if _code_of(doc) != "save" or doc.get("save_status") != "pending":
             raise DocumentError(f"{field} can only be changed while a save is pending")
-        if fields[field] not in INDEX_PROCESS_TYPES:
+        if fields[field] in (None, ""):
+            fields[field] = None            # "(blank)"
+        elif fields[field] not in INDEX_PROCESS_TYPES:
             raise DocumentError(f"unknown {field}: {fields[field]!r}")
 
     if action is not None:

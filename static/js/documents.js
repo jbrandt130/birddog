@@ -342,7 +342,7 @@ function cell(d, key) {
   if (key === "last_updated") return `<td class="small" title="Created ${esc(fmtTime(d.created_at))}${d.updated_at ? ", updated " + esc(fmtTime(d.updated_at)) : ""} (UTC)">${esc(fmtTime(v))}</td>`;
   if (key === "filename") return `<td class="dt-mono small">${esc(v)}</td>`;
   if (key === "save_status") return `<td class="small" title="${esc(SAVE_STATUSES[v] || "")}">${esc(v)}</td>`;
-  if (key === "index_process_type") return `<td class="small">${esc(INDEX_PROCESS_TEXT[v] || v)}</td>`;
+  if (key === "index_process_type") return `<td class="small">${v ? esc(indexText(v)) : ""}</td>`;
   return `<td class="${def.cls || ""}">${esc(v)}</td>`;
 }
 
@@ -435,12 +435,17 @@ function fld(field, label, body, hint = "") {
 const fieldTitle = f => ({doc_type: "Doc type", doc_structure: "Structure", doc_scope: "Scope", language: "Language", filename: "File name", index_process_type: "Indexing"})[f] || f;
 // indexing is curated only while a save is pending (the server enforces it too)
 const indexingEditable = d => eff(d, "process_code") === "save" && d.save_status === "pending";
+// an empty indexing type reads "(blank)" everywhere
+const indexText = v => INDEX_PROCESS_TEXT[v] || (v ? v : "(blank)");
+// the dropdowns' value for "(blank)" ("" is "(leave as is)" in the batch editor)
+const INDEX_BLANK = "(blank)";
+const indexValue = v => v === INDEX_BLANK ? null : v;
 // a single-select dropdown; first = an extra first option, e.g. ["", "(leave as is)"]
 function indexingSelect(id, cur, first) {
-  const opts = [...(first ? [first] : []), ...Object.entries(INDEX_PROCESS_TEXT)];
-  if (!first && !cur) opts.unshift(["", "(not set)"]);
+  const opts = [...(first ? [first] : []), ...Object.entries(INDEX_PROCESS_TEXT), [INDEX_BLANK, "(blank)"]];
+  const sel = first ? (cur || "") : (cur || INDEX_BLANK);
   return `<select class="form-select form-select-sm w-auto" id="${id}" aria-label="Indexing">${opts.map(([v, t]) =>
-    `<option value="${esc(v)}" ${(cur || "") === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+    `<option value="${esc(v)}" ${sel === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
 }
 
 // ---------- toolbar (top of the grid) ----------
@@ -501,13 +506,14 @@ function applyChanges() {
   }
   const withEdits = [...state.pending.keys()].map(docById).filter(Boolean);
   if (!withEdits.length) return render();
-  const show = v => Array.isArray(v) ? (v.length ? v.join(", ") : "(none)") : (v === "" || v === null || v === undefined ? "(empty)" : (INDEX_PROCESS_TEXT[v] || v));
+  const show = (f, v) => f === "index_process_type" ? indexText(v)
+    : Array.isArray(v) ? (v.length ? v.join(", ") : "(none)") : (v === "" || v === null || v === undefined ? "(empty)" : v);
   $("dt-apply-body").innerHTML = withEdits.map(d => {
     const p = state.pending.get(d.id), fields = CURATED.filter(f => f in p);
     return fields.map((f, i) => `<tr>
       ${i === 0 ? `<td class="dt-mono" rowspan="${fields.length}">${docNameHtml(d)}</td>` : ""}
       <td>${esc(fieldTitle(f))}</td>
-      <td><span class="text-body-secondary text-decoration-line-through">${esc(show(d[f]))}</span> &rarr; ${esc(show(p[f]))}</td></tr>`).join("");
+      <td><span class="text-body-secondary text-decoration-line-through">${esc(show(f, d[f]))}</span> &rarr; ${esc(show(f, p[f]))}</td></tr>`).join("");
   }).join("");
   $("dt-apply-title").textContent = `Apply changes to ${withEdits.length} document${withEdits.length === 1 ? "" : "s"}?`;
   $("dt-apply-error").classList.add("d-none");
@@ -663,7 +669,7 @@ function renderEditor() {
   });
   $("dt-ed-filename").oninput = e => { setField(d, "filename", e.target.value); after(); };
   const ix = $("dt-ed-index");
-  if (ix) ix.onchange = () => { if (ix.value) { setField(d, "index_process_type", ix.value); after(); } };
+  if (ix) ix.onchange = () => { setField(d, "index_process_type", indexValue(ix.value)); after(); };
   ed.querySelectorAll(".dt-open-page").forEach(a => a.onclick = e => {
     e.preventDefault();
     if (typeof load_page_by_title === "function") { load_page_by_title(a.dataset.title); show_tab("nav-browse-tab"); }
@@ -699,7 +705,7 @@ function applyBatch(docs) {
     Object.entries(m).forEach(([v, act]) => { cur = act === "add" ? (cur.includes(v) ? cur : [...cur, v]) : cur.filter(x => x !== v); });
     setField(d, f, cur);
   }));
-  if (b.index) docs.forEach(d => { if (indexingEditable(d)) setField(d, "index_process_type", b.index); });
+  if (b.index) docs.forEach(d => { if (indexingEditable(d)) setField(d, "index_process_type", indexValue(b.index)); });
 }
 function renderBatchEditor(ed) {
   const docs = [...state.selected].map(docById).filter(Boolean), n = docs.length, b = state.batch || (state.batch = newBatchDraft());
@@ -717,7 +723,7 @@ function renderBatchEditor(ed) {
   // indexing only when every selected document is a pending save
   const allPending = docs.every(indexingEditable);
   const idist = {};
-  docs.forEach(d => { const k = INDEX_PROCESS_TEXT[eff(d, "index_process_type")] || "(not set)"; idist[k] = (idist[k] || 0) + 1; });
+  docs.forEach(d => { const k = indexText(eff(d, "index_process_type")); idist[k] = (idist[k] || 0) + 1; });
   const indexNow = Object.entries(idist).map(([k, v]) => `${k} ${v}`).join(", ");
   ed.innerHTML = `
     <div class="card-header bg-body">
@@ -826,7 +832,7 @@ function openAction(docs, act) {
   if (state.batch && docs.length > 1) applyBatch(docs);
   const curated = docs.flatMap(d => {
     const p = state.pending.get(d.id) || {};
-    return CURATED.filter(f => f in p).map(f => `${one ? "" : esc(docName(d)) + " "}${fieldTitle(f)}: ${esc(Array.isArray(p[f]) ? (p[f].join(", ") || "(none)") : (INDEX_PROCESS_TEXT[p[f]] || p[f]))}`);
+    return CURATED.filter(f => f in p).map(f => `${one ? "" : esc(docName(d)) + " "}${fieldTitle(f)}: ${esc(f === "index_process_type" ? indexText(p[f]) : Array.isArray(p[f]) ? (p[f].join(", ") || "(none)") : p[f])}`);
   });
   $("dt-action-changes").innerHTML = curated.length ? `<li class="list-unstyled">Curated changes saved with it:</li>` + curated.map(c => `<li>${c}</li>`).join("") : "";
   $("dt-action-changes").hidden = !curated.length;

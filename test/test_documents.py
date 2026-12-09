@@ -161,6 +161,9 @@ class SaveStatusTest(unittest.TestCase):
     def test_indexing_is_curated_while_pending(self):
         self.assertEqual(plan_update(save_doc("pending"), ADMIN, curated={"index_process_type": "not_indexed"}),
                          {"index_process_type": "not_indexed"})
+        for blank in (None, ""):
+            self.assertEqual(plan_update(save_doc("pending"), ADMIN, curated={"index_process_type": blank}),
+                             {"index_process_type": None})
         with self.assertRaises(DocumentError):
             plan_update(save_doc("pending"), ADMIN, curated={"index_process_type": "pending"})
         for status in ("scheduled", "error", "collision", "complete", None):
