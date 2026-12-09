@@ -76,6 +76,7 @@ const prefs = {           // saved per user (Birddog Users.doc_preferences)
   pcFilter: null,
   anomalyOnly: false,
   saveFilter: null,       // save_status filter when the process code is save; null = any, "" = blank
+  docTypeFilter: null,    // one doc_type option; null = any
 };
 const state = {
   started: false,
@@ -178,6 +179,7 @@ function filterParams() {
   if (prefs.anomalyOnly && state.seesAnomalies) q.set("anomalies", "1");
   if (prefs.pcFilter === "save" && prefs.saveFilter !== null && prefs.saveFilter !== undefined)
     q.set("save_status", prefs.saveFilter === "" ? "(blank)" : prefs.saveFilter);
+  if (prefs.docTypeFilter) q.set("doc_type", prefs.docTypeFilter);
   q.set("sort", prefs.sort.key);
   q.set("dir", prefs.sort.dir > 0 ? "asc" : "desc");
   q.set("limit", prefs.pageSize);
@@ -269,9 +271,15 @@ function renderFilters() {
     ss.innerHTML = opts.map(([v, t, d]) => `<option value="${esc(v)}" title="${esc(d)}" ${cur === v ? "selected" : ""}>${esc(t)}</option>`).join("");
     ss.onchange = () => guard(() => { prefs.saveFilter = ss.value === "*" ? null : ss.value; savePrefs(); reload(); }, renderFilters);
   }
+  // doc type: any, or one of the options (for every user)
+  if (prefs.docTypeFilter && !DOC_TYPES.includes(prefs.docTypeFilter)) prefs.docTypeFilter = null;
+  const dts = $("dt-dt-filter");
+  dts.innerHTML = [["*", "any"], ...DOC_TYPES.map(t => [t, t])].map(([v, t]) =>
+    `<option value="${esc(v)}" ${(prefs.docTypeFilter || "*") === v ? "selected" : ""}>${esc(t)}</option>`).join("");
+  dts.onchange = () => guard(() => { prefs.docTypeFilter = dts.value === "*" ? null : dts.value; savePrefs(); reload(); }, renderFilters);
   $("dt-anomaly-wrap").hidden = !state.seesAnomalies;
   $("dt-anomaly-only").checked = !!prefs.anomalyOnly;
-  $("dt-filter-row").classList.toggle("d-none", !showCodes && !state.seesAnomalies);
+  $("dt-filter-row").classList.remove("d-none");   // the doc type filter is for everyone
 }
 
 function matchesFilter(d) {
@@ -283,6 +291,7 @@ function matchesFilter(d) {
   if (prefs.anomalyOnly && state.seesAnomalies && !d.anomaly) return false;
   if (prefs.pcFilter === "save" && prefs.saveFilter !== null && prefs.saveFilter !== undefined
       && (d.save_status || "") !== prefs.saveFilter) return false;
+  if (prefs.docTypeFilter && !(d.doc_type || []).includes(prefs.docTypeFilter)) return false;
   return true;
 }
 
@@ -399,6 +408,7 @@ function emptyText() {
   let code = prefs.pcFilter !== null ? ` with process code <code>${esc(codeName(prefs.pcFilter))}</code>` : "";
   if (prefs.pcFilter === "save" && prefs.saveFilter !== null && prefs.saveFilter !== undefined)
     code += ` and save status <code>${esc(codeName(prefs.saveFilter))}</code>`;
+  if (prefs.docTypeFilter) code += ` and doc type <code>${esc(prefs.docTypeFilter)}</code>`;
   return `No documents${where}${code}${prefs.anomalyOnly && state.seesAnomalies ? " and an anomaly flag" : ""}.`;
 }
 function renderSummary() {
@@ -1060,6 +1070,7 @@ async function start(opts = {}) {
   if (opts.prefix !== undefined) prefs.prefix = opts.prefix;
   if (opts.anomalies_only !== undefined) prefs.anomalyOnly = !!opts.anomalies_only;
   if (opts.process_code === "auto") {
+    prefs.docTypeFilter = null;   // a link shows the page's documents of any type
     // show the linked page's documents: take the process code of the first
     // one under the prefix (any code this user can see)
     try {

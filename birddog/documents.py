@@ -179,11 +179,13 @@ def label_prefix_filter(prefix):
     return Or(("label", "eq", prefix), ("label", "startswith", prefix + "/"))
 
 def list_filter(privileges, process_code=None, label_prefix=None, anomalies_only=False,
-                save_status=None):
+                save_status=None, doc_type=None):
     """
     Filter for listing documents: the user's visibility rules combined with
     the filters they chose. process_code=None means every visible code;
-    save_status (one of SAVE_STATUSES or BLANK) narrows a "save" list.
+    save_status (one of SAVE_STATUSES or BLANK) narrows a "save" list;
+    doc_type (one option, e.g. "Vitals"; None = any) keeps documents whose
+    doc_type includes it.
 
     Raises DocumentAccessError if the user has no document privilege or asks
     for a process code or anomalies they cannot see, and DocumentError for a
@@ -212,6 +214,10 @@ def list_filter(privileges, process_code=None, label_prefix=None, anomalies_only
         conditions.append(("anomaly", "eq", True))
     elif not sees_anomalies(privileges):
         conditions.append(("anomaly", "eq", False))
+    if doc_type is not None:
+        if not isinstance(doc_type, str) or not doc_type.strip():
+            raise DocumentError(f"unknown doc_type: {doc_type!r}")
+        conditions.append(("doc_type", "has", doc_type))
     prefix = label_prefix_filter(label_prefix)
     if prefix:
         conditions.append(prefix)
@@ -414,7 +420,8 @@ def _present(doc):
 
 def list_documents(db, privileges, process_code=None, label_prefix=None,
                    anomalies_only=False, sort="label", ascending=True,
-                   cursor=None, limit=MAX_PAGE, with_total=None, save_status=None):
+                   cursor=None, limit=MAX_PAGE, with_total=None, save_status=None,
+                   doc_type=None):
     """
     One page of the documents the user can see.
 
@@ -422,7 +429,8 @@ def list_documents(db, privileges, process_code=None, label_prefix=None,
     the first page (cursor None) unless with_total says otherwise, since it
     costs a second request and does not change while paging.
     """
-    where = list_filter(privileges, process_code, label_prefix, anomalies_only, save_status)
+    where = list_filter(privileges, process_code, label_prefix, anomalies_only, save_status,
+                        doc_type)
     limit = max(1, min(int(limit or MAX_PAGE), MAX_PAGE))
     records, next_cursor = db.scan(DOCUMENTS, limit=limit, cursor=cursor, where=where,
                                    sort=sort_spec(sort, ascending), fields=list(LIST_FIELDS))

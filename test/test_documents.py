@@ -96,6 +96,14 @@ class ListFilterTest(unittest.TestCase):
         with self.assertRaises(DocumentAccessError):
             list_filter(REVIEW, anomalies_only=True)
 
+    def test_doc_type_filter(self):
+        f = list_filter(CHECK, doc_type="Vitals")
+        self.assertIn(("doc_type", "has", "Vitals"), f.conditions)
+        self.assertNotIn("doc_type", [c[0] for c in list_filter(CHECK).conditions if isinstance(c, tuple)])
+        for bad in ("", "  ", 5):
+            with self.subTest(bad=bad), self.assertRaises(DocumentError):
+                list_filter(CHECK, doc_type=bad)
+
     def test_label_prefix(self):
         self.assertIsNone(label_prefix_filter(" / "))
         self.assertIsNone(label_prefix_filter(None))

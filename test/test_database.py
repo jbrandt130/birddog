@@ -997,6 +997,12 @@ class TestWhereEncoding(unittest.TestCase):
         self.assertEqual(self.enc(("code", "blank", None)), "(cC,blank)")
         self.assertEqual(self.enc(("code", "notblank", None)), "(cC,notblank)")
 
+    def test_has_maps_to_anyof(self):
+        self.assertEqual(self.enc(("code", "has", "Residence & Identity")), "(cC,anyof,Residence & Identity)")
+        for bad in (("code", "has", "a,b"), ("code", "has", 5)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.enc(bad)
+
     def test_bool_eq_maps_to_checked(self):
         self.assertEqual(self.enc(("anomaly", "eq", False)), "(cA,notchecked)")
         self.assertEqual(self.enc(("anomaly", "eq", True)), "(cA,checked)")
