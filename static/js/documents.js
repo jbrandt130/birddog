@@ -255,6 +255,7 @@ function renderFilters() {
   const codes = state.codes;
   const showCodes = codes.length > 1;
   $("dt-pc-label").hidden = $("dt-pc-filter").hidden = !showCodes;
+  $("dt-pc-row").classList.toggle("d-none", !showCodes);
   const pcDesc = c => (PROCESS_CODES[c] || {}).d || "No process code";
   // a row of tight toggle buttons that behave as a radio group
   const grp = $("dt-pc-filter");
