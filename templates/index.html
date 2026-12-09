@@ -562,14 +562,15 @@
         <div class="btn-group btn-group-sm dt-pc-group" id="dt-pc-filter" role="radiogroup" aria-labelledby="dt-pc-label"></div>
       </div>
       <div class="d-flex flex-wrap align-items-center gap-3 d-none" id="dt-filter-row">
-        <label class="small fw-semibold" id="dt-ss-label" for="dt-ss-filter" hidden>Save status</label>
-        <select class="form-select form-select-sm w-auto" id="dt-ss-filter" hidden></select>
         <label class="small fw-semibold" for="dt-dt-filter">Doc type</label>
         <select class="form-select form-select-sm w-auto" id="dt-dt-filter"></select>
         <div class="form-check mb-0 ps-4 border-start" id="dt-anomaly-wrap">
           <input class="form-check-input ms-0 me-1" type="checkbox" id="dt-anomaly-only">
           <label class="form-check-label small" for="dt-anomaly-only"><i class="bi bi-exclamation-triangle-fill text-danger"></i> Anomalies only</label>
         </div>
+        <!-- conditional (save list only), so it goes last -->
+        <label class="small fw-semibold" id="dt-ss-label" for="dt-ss-filter" hidden>Save status</label>
+        <select class="form-select form-select-sm w-auto" id="dt-ss-filter" hidden></select>
       </div>
     </div>
   </div>
