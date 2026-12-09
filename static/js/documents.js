@@ -833,9 +833,10 @@ function openAction(docs, act) {
   $("dt-action-text-label").textContent = isAnom ? "Anomaly comment" : "Comment";
   const t = $("dt-action-text");
   $("dt-action-index").value = "externally_indexed";   // default every time the dialog opens
-  // saving names the indexing choice in the stamp: "check -> save(not indexed)"
+  // saving names the indexing choice in the stamp: "check -> save(not indexed)",
+  // or "save(blank)" when the indexing is left blank
   const saveStamp = () => stamp(from.length === 1 ? from[0] : undefined,
-    `save(${(INDEX_PROCESS_TEXT[$("dt-action-index").value] || "").toLowerCase()})`);
+    `save(${(INDEX_PROCESS_TEXT[$("dt-action-index").value] || "blank").toLowerCase()})`);
   if (isAnom) {
     t.value = one ? (eff(one, "anomaly_comment") || "") : "";
     $("dt-action-text-hint").textContent = one ? "What is wrong with this document?" : `Sets the anomaly comment on all ${n}.`;
@@ -879,6 +880,7 @@ async function confirmAction() {
   // a comment that is only the untouched stamp still records who did what
   const comment = !isAnom && act !== "clear_anomaly" && text.trim() ? text.trim() : undefined;
   const body = isAnom ? {action: act, anomaly_comment: text.trim()}
+    // "" = the "(blank)" choice: the server saves with no indexing type
     : {action: act, ...(comment ? {comment} : {}), ...(act === "save" ? {index_process_type: $("dt-action-index").value} : {})};
   if (!$("dt-action-filename-row").hidden) {
     const name = $("dt-action-filename").value.trim();

@@ -210,6 +210,12 @@ class PlanUpdateTest(unittest.TestCase):
         with self.assertRaises(DocumentError):
             plan_update(doc("check"), CHECK, action="save", index_process_type="pending")
 
+    def test_save_with_blank_indexing(self):
+        for blank in (None, ""):
+            self.assertEqual(plan_update(doc("check"), CHECK, action="save", index_process_type=blank),
+                             {"process_code": "save", "save_status": "pending",
+                              "index_process_type": None})
+
     def test_postpone_back_to_check(self):
         self.assertEqual(plan_update(doc("postpone"), ADMIN, action="check"), {"process_code": "check"})
         with self.assertRaises(DocumentError):

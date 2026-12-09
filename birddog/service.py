@@ -926,7 +926,8 @@ def update_documents(user):
             curated=data.get('curated'),
             comment=data.get('comment'),
             anomaly_comment=data.get('anomaly_comment'),
-            index_process_type=data.get('index_process_type') or documents.DEFAULT_INDEX_PROCESS_TYPE)
+            # missing: the default; "" or null: the Save dialog's "(blank)"
+            index_process_type=data.get('index_process_type', documents.DEFAULT_INDEX_PROCESS_TYPE))
         _logger.info(f"documents: {_hide(user.email)} {data.get('action') or 'edit'} "
                      f"{len(changed)} document(s)")
         return {'documents': changed}

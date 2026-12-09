@@ -91,7 +91,8 @@ SCHEDULE_ACTIONS = ("schedule", "unschedule")
 SCHEDULE_PRIVILEGES = ("doc_admin",)
 
 # how a saved document is to be indexed: the Save dialog's choice, written to
-# index_process_type; save_status "pending" marks the file for the upload
+# index_process_type; save_status "pending" marks the file for the upload.
+# The dialog may also leave it blank (None, shown as "(blank)").
 INDEX_PROCESS_TYPES = ("externally_indexed", "internally_indexed", "not_indexed")
 DEFAULT_INDEX_PROCESS_TYPE = "externally_indexed"
 
@@ -301,7 +302,8 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
         comment:         text appended to comments (any request may carry one)
         anomaly_comment: required for the "anomaly" action; replaces the
                          anomaly comment
-        index_process_type: for "save": one of INDEX_PROCESS_TYPES
+        index_process_type: for "save": one of INDEX_PROCESS_TYPES, or None
+                         (or "") to leave it blank
 
     Returns {field: value} (empty if nothing changes). The caller adds the key.
 
@@ -344,7 +346,9 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
                 # nothing was saved: the save settings go with the process code
                 fields.update(save_status=None, index_process_type=None)
             if action == "save":
-                if index_process_type not in INDEX_PROCESS_TYPES:
+                if index_process_type == "":
+                    index_process_type = None
+                if index_process_type is not None and index_process_type not in INDEX_PROCESS_TYPES:
                     raise DocumentError(f"unknown index_process_type: {index_process_type!r}")
                 fields.update(save_status="pending", index_process_type=index_process_type)
 
