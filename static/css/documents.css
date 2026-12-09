@@ -100,3 +100,6 @@ body.dt-resizing, body.dt-resizing * { cursor: col-resize !important; user-selec
 .dt-insp-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0 16px 16px; position: relative; }
 .dt-insp-stage img { max-width: 100%; max-height: 100%; object-fit: contain; background: #fff; box-shadow: 0 6px 30px rgba(0,0,0,.5); }
 .dt-insp-msg { position: absolute; font-size: .9rem; background: rgba(0,0,0,.6); padding: 6px 12px; border-radius: 6px; }
+
+/* process-code filter: tight toggle buttons acting as a radio group */
+#nav-documents .dt-pc-group .btn { --bs-btn-padding-y: .15rem; --bs-btn-padding-x: .5rem; --bs-btn-font-size: .8rem; }

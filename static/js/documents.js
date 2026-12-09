@@ -256,12 +256,16 @@ function renderFilters() {
   const showCodes = codes.length > 1;
   $("dt-pc-label").hidden = $("dt-pc-filter").hidden = !showCodes;
   const pcDesc = c => (PROCESS_CODES[c] || {}).d || "No process code";
-  const sel = $("dt-pc-filter");
-  sel.innerHTML = codes.map(c =>
-    `<option value="${esc(c)}" title="${esc(pcDesc(c))}" ${prefs.pcFilter === c ? "selected" : ""}>${esc(codeName(c))}</option>`).join("");
-  sel.title = pcDesc(sel.value);
+  // a row of tight toggle buttons that behave as a radio group
+  const grp = $("dt-pc-filter");
+  grp.innerHTML = codes.map(c => {
+    const id = `dt-pcf-${c || "blank"}`;
+    return `<input type="radio" class="btn-check" name="dt-pcf" id="${esc(id)}" value="${esc(c)}" autocomplete="off" ${prefs.pcFilter === c ? "checked" : ""}>
+      <label class="btn btn-outline-primary" for="${esc(id)}" title="${esc(pcDesc(c))}">${esc(codeName(c))}</label>`;
+  }).join("");
   // Cancel in the unsaved-changes prompt re-renders, putting the old code back
-  sel.onchange = () => guard(() => { prefs.pcFilter = sel.value; savePrefs(); reload(); }, renderFilters);
+  grp.querySelectorAll('input[name="dt-pcf"]').forEach(r => r.onchange = () =>
+    guard(() => { prefs.pcFilter = r.value; savePrefs(); reload(); }, renderFilters));
   // save status: only for the save list (only doc_admin sees save documents)
   const showSave = showCodes && prefs.pcFilter === "save";
   $("dt-ss-label").hidden = $("dt-ss-filter").hidden = !showSave;
