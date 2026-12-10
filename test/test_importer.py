@@ -753,7 +753,7 @@ class TestCheckColour(unittest.TestCase):
     def test_returns_false_when_cells_have_no_color(self):
         self.ws["A3"] = "plain"
 
-        self.assertEqual(check_colour(self.ws, 3, "A", 3), (False, "no background color or colored text found"))
+        self.assertEqual(check_colour(self.ws, 3, "A", 3), (False, None))
 
     def test_reports_background_color_and_cell(self):
         from openpyxl.styles import PatternFill
@@ -786,12 +786,12 @@ class TestCheckColour(unittest.TestCase):
         for column, rgb in zip(("A", "B", "C"), ("FF202122", "FF808080", "FF101010")):
             self.ws[f"{column}3"].fill = PatternFill(fill_type="solid", fgColor=rgb)
             self.assertEqual(check_colour(self.ws, 3, column, column),
-                             (False, "no background color or colored text found"))
+                             (False, None))
 
         self.ws["D3"] = "muted"
         self.ws["D3"].font = Font(color="FF202122")
         self.assertEqual(check_colour(self.ws, 3, "D", "D"),
-                         (False, "no background color or colored text found"))
+                         (False, None))
 
     def test_ignores_indexed_font_color_when_workbook_palette_maps_it_to_black(self):
         from openpyxl.styles import Color, Font
@@ -803,7 +803,7 @@ class TestCheckColour(unittest.TestCase):
         self.ws.parent._colors = tuple(indexed_colors)
 
         self.assertEqual(check_colour(self.ws, 3, "A", "A"),
-                         (False, "no background color or colored text found"))
+                         (False, None))
 
     def test_reports_indexed_font_color_when_workbook_palette_maps_it_to_red(self):
         from openpyxl.styles import Color, Font
@@ -830,5 +830,5 @@ class TestCheckColour(unittest.TestCase):
             with self.subTest(color=color.type):
                 self.assertEqual(
                     check_colour(self.ws, 3, column, column),
-                    (False, "no background color or colored text found"),
+                    (False, None),
                 )
