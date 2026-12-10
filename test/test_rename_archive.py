@@ -46,6 +46,11 @@ def page(title, label):
             "seq_label": wiki.sequential_page_label(label)}
 
 
+def importer_row(url, label):
+    return {"url": url, "label": label, "root_label": label.split("/")[0],
+            "seq_label": wiki.sequential_page_label(label)}
+
+
 def doc(n, label):
     return {"url": f"https://commons.wikimedia.org/wiki/File:Doc_{n}.pdf", "label": label,
             "root_label": label.split("/")[0], "seq_label": wiki.sequential_page_label(label)}
@@ -76,6 +81,12 @@ class TestRenameArchive(unittest.TestCase):
                 page(_OTHER + "/1", "DAKO/1"),
                 # a sibling title sharing the url prefix must not match
                 page("Архів:ІР_НБУВ_Інше/1", "Other/1"),
+                # importer "Document without a page" rows: the url is the
+                # document, only root_label ties them to their archive
+                importer_row("https://drive.google.com/file/d/abc/view", "IR/123/4/5"),
+                importer_row("https://example.org/dako.pdf", "DAKO/1/2"),
+                # importer row under a made-up wiki title (not an archive)
+                importer_row(_BASE + "Архів:ІР-Д/1/1/52", "IR/1/1/52"),
             ],
             "Documents": docs if docs is not None else [
                 doc(1, "IR/123/4"), doc(2, "DAKO/1"),
@@ -100,6 +111,9 @@ class TestRenameArchive(unittest.TestCase):
         self.assertEqual(pages[_BASE + _ROOT + "/123/4"]["seq_label"],
                          wiki.sequential_page_label("IR-X/123/4"))
         self.assertEqual(pages[_BASE + _OTHER + "/1"]["label"], "DAKO/1")
+        self.assertEqual(pages["https://drive.google.com/file/d/abc/view"]["label"], "IR-X/123/4/5")
+        self.assertEqual(pages["https://example.org/dako.pdf"]["label"], "DAKO/1/2")
+        self.assertEqual(pages[_BASE + "Архів:ІР-Д/1/1/52"]["label"], "IR-X/1/1/52")
         self.assertEqual(pages[_BASE + "Архів:ІР_НБУВ_Інше/1"]["label"], "Other/1")
         docs = {r["label"] for r in db.tables["Documents"]}
         self.assertEqual(docs, {"IR-X/123/4", "DAKO/1"})
@@ -129,6 +143,12 @@ class TestRenameArchive(unittest.TestCase):
         db = self.make_db(pages=[page(_ROOT, "IR"), page(_OTHER + "/1", "Taken/1")])
         with self.assertRaisesRegex(ValueError, "rename that archive first"):
             self.run_rename(db, "IR-NBUV", "Taken")
+
+    def test_importer_rows_of_another_archive_are_not_a_clash(self):
+        # a non-wiki url says nothing about which archive the row is in
+        db = self.make_db(pages=[page(_ROOT, "IR"), importer_row("https://example.org/x.pdf", "IR/9")])
+        self.run_rename(db, "IR-NBUV", "IR-X")
+        self.assertEqual(db.tables["Pages"][1]["label"], "IR-X/9")
 
     def test_refuses_an_old_label_shared_with_another_archive(self):
         db = self.make_db(pages=[page(_ROOT, "Shared"), page(_OTHER + "/1", "Shared/1")])

@@ -7,9 +7,11 @@ For ARCHIVE NEW this
   1. rewrites label, root_label and seq_label on the Documents whose
      root_label is one of the archive's old labels (the lookups copied them
      from an owning page),
-  2. rewrites label, root_label and seq_label on the archive's own Pages (the
-     root page and every page under it, found by url, so rows whose label is
-     stale or came from the curated table are caught too),
+  2. rewrites label, root_label and seq_label on the archive's own Pages: the
+     root page and every page under it, found by url (so rows whose label is
+     stale or came from the curated table are caught too), plus the importer's
+     "Document without a page" rows, whose url is the document itself and
+     which only their root_label ties to the archive,
   3. sets the label in the archive list.
 
 Only the first label segment changes ("IR/123/4" -> "IR-NBUV/123/4"); the rest
@@ -118,17 +120,35 @@ def relabel(rec, new_label):
     return fields
 
 
-def archive_pages(db, root_url):
+def archive_pages(db, root_url, root_title, labels):
+    """The archive's Pages: its wiki pages by url, and pages carrying one of
+    labels whose url isn't another archive's wiki page (importer rows whose
+    url is the document). Returns (pages, root_labels seen on its wiki pages)."""
+    from birddog.wiki import archive_root_title_from_url
     fields = ["url"] + LABEL_FIELDS
-    yield from scan_all(db, "Pages", ("url", "eq", root_url), fields)
-    yield from scan_all(db, "Pages", ("url", "startswith", root_url + "/"), fields)
+    by_url = {}
+    for where in (("url", "eq", root_url), ("url", "startswith", root_url + "/")):
+        for r in scan_all(db, "Pages", where, fields):
+            by_url[r["url"]] = r
+    seen = {r.get("root_label") for r in by_url.values() if r.get("root_label")}
+    for label in sorted(set(labels) | seen):
+        for r in scan_all(db, "Pages", ("root_label", "eq", label), fields):
+            if archive_root_title_from_url(r["url"]) in (None, root_title):
+                by_url.setdefault(r["url"], r)
+    return list(by_url.values()), seen
 
 
 def pages_elsewhere(db, label, root_title):
-    """Urls of Pages outside root_title whose root_label is label."""
-    from birddog.database_updater import page_root_title
-    return [r["url"] for r in scan_all(db, "Pages", ("root_label", "eq", label), ["url", "root_label"])
-            if page_root_title(r) != root_title]
+    """Urls of Pages of another known archive (by url) whose root_label is
+    label. A page whose url isn't a known archive's wiki page belongs to
+    whichever archive has its root_label, so it never counts here."""
+    from birddog.wiki import archive_root_title_from_url
+    result = []
+    for r in scan_all(db, "Pages", ("root_label", "eq", label), ["url", "root_label"]):
+        other = archive_root_title_from_url(r["url"])
+        if other is not None and other != root_title:
+            result.append(r["url"])
+    return result
 
 
 def plan(db, wiki, title, list_label, new_label):
@@ -146,11 +166,14 @@ def plan(db, wiki, title, list_label, new_label):
                          f"archive, e.g. {clash[0]}; rename that archive first")
 
     root_url = normalize_url(wiki.page_url_from_title(title))
-    pages = list(archive_pages(db, root_url))
-    old_labels = {r.get("root_label") for r in pages if r.get("root_label")}
-    if list_label:
-        old_labels.add(list_label)
-    old_labels.discard(new_label)
+    # labels the archive's rows may carry: its list label, its curated label,
+    # and whatever its wiki pages say
+    known = {l for l in (list_label, wiki.LABELS_BY_PREFIX.get(title)) if l}
+    if title == wiki.ROOT_HUB_TITLE:
+        known.add("HOME")
+    known.discard(new_label)
+    pages, seen = archive_pages(db, root_url, title, known)
+    old_labels = (known | seen) - {new_label}
     for old in sorted(old_labels):
         # Documents are found by root_label alone, so an old label must belong
         # to this archive only

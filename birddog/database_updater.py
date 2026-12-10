@@ -14,8 +14,9 @@ from birddog.database import Database
 from birddog.wiki import (
     API_URL,
     archive_priority,
+    archive_root_title_for_label,
+    archive_root_title_from_url,
     canonicalize_title,
-    get_title,
     is_aggregator_archive,
     db_excluded,
     page_label,
@@ -44,13 +45,14 @@ def _normalize_date_string(s):
     return str(datetime.fromisoformat(s.replace("Z", "+00:00")))
 
 def page_root_title(page_rec):
-    """The archive root title (e.g. "Архів:ДАХмО") of a Pages record, from
-    its url, or None when it has no url. Archive precedence is keyed by this
-    rather than by root_label, which a rename can change."""
-    url = (page_rec or {}).get("url")
-    if not url:
-        return None
-    return canonicalize_title(get_title(url)).split("/", 1)[0]
+    """The archive root title (e.g. "Архів:ДАХмО") of a Pages record: from its
+    url when that is an archive-wiki page, else (an importer "Document without
+    a page" row, whose url is the document) from its root_label. None when
+    neither identifies an archive. Archive precedence is keyed by this rather
+    than by root_label alone, which a rename can change."""
+    page_rec = page_rec or {}
+    return (archive_root_title_from_url(page_rec.get("url"))
+            or archive_root_title_for_label(page_rec.get("root_label")))
 
 def _normalize_title(title):
     # ensure no spaces in title, and remove namespace qualifier

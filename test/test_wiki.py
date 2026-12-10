@@ -39,6 +39,7 @@ from birddog.wiki import (
     sweep_archive_root_redirects,
     archive_priority,
     is_aggregator_archive,
+    archive_root_title_from_url,
     refresh_curated_archive_root_labels,
     deduplicate_archive_root_labels,
     mw_page_doc_url,
@@ -1753,6 +1754,19 @@ class TestArchivePriority(unittest.TestCase):
     def test_unknown_sorts_after_known_primary_but_before_aggregator(self):
         self.assertLess(archive_priority("Архів:ДАКО"), archive_priority(None))
         self.assertLess(archive_priority(None), archive_priority("Архів:Гео"))
+
+    def test_root_title_from_url(self):
+        self.assertEqual(archive_root_title_from_url(
+            "https://uk.wikisource.org/wiki/Архів:ДАХеО/14/1/1880"), "Архів:ДАХеО")
+        self.assertEqual(archive_root_title_from_url(
+            "https://uk.wikisource.org/wiki/%D0%90%D1%80%D1%85%D1%96%D0%B2:%D0%94%D0%90%D0%9A%D0%9E/1"),
+            "Архів:ДАКО")
+        self.assertIsNone(archive_root_title_from_url("https://drive.google.com/file/d/abc/view"))
+        self.assertIsNone(archive_root_title_from_url("https://uk.wikisource.org/wiki/Файл:X.pdf"))
+        self.assertIsNone(archive_root_title_from_url(None))
+        # an importer row under a made-up title isn't an archive of its own
+        self.assertIsNone(archive_root_title_from_url(
+            "https://uk.wikisource.org/wiki/Архів:ДАХЕО-Д/1/1/52"))
 
     def test_deterministic_tiebreak_by_title(self):
         self.assertLess(archive_priority("Архів:ДАКО"), archive_priority("Архів:ДАЛО"))

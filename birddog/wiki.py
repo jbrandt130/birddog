@@ -592,6 +592,49 @@ _AGGREGATOR_ARCHIVE_TITLES = {
     "Архів:Ревізькі_казки_Волинської_губернії",
 }
 
+def archive_root_title_for_label(label):
+    """The root title of the archive whose label is label: the archive list
+    first, then the curated table. None if no archive (or more than one in
+    the list) has it."""
+    if not label:
+        return None
+    if label == ROOT_HUB_LABEL:
+        return ROOT_HUB_TITLE
+    if _archive_roots_cache is None:
+        _load_archive_roots()
+    titles = [t for t, e in _archive_roots_cache.items() if e.get("label") == label]
+    if len(titles) == 1:
+        return titles[0]
+    if titles:
+        return None
+    curated = [t for t, l in LABELS_BY_PREFIX.items() if l == label]
+    return curated[0] if len(curated) == 1 else None
+
+def archive_root_title_from_url(url):
+    """The root title of a known archive (in the archive list or the curated
+    table) when url is one of its archive-wiki pages, else None. None covers
+    any other url, e.g. an importer "Document without a page" row (url = the
+    document itself) or an importer row under a made-up title such as
+    "Архів:ДАХЕО-Д/1/1/52" that isn't an archive of its own."""
+    prefix = f"{ARCHIVE_BASE}/wiki/"
+    if not url or not url.startswith(prefix):
+        return None
+    raw = unquote(url[len(prefix):])
+    # only archive-namespace pages; canonicalize_title() would otherwise
+    # prefix the namespace onto e.g. a "Файл:" title
+    if not raw.startswith(WIKI_NAMESPACE_FULL_ALIASES):
+        return None
+    root = canonicalize_title(raw).split("/", 1)[0]
+    return root if is_known_archive_root(root) else None
+
+def is_known_archive_root(title):
+    title = canonicalize_title(title)
+    if title == ROOT_HUB_TITLE or title in LABELS_BY_PREFIX:
+        return True
+    if _archive_roots_cache is None:
+        _load_archive_roots()
+    return title in _archive_roots_cache
+
 def is_aggregator_archive(root_title):
     return bool(root_title) and canonicalize_title(root_title) in _AGGREGATOR_ARCHIVE_TITLES
 

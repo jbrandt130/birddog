@@ -1093,6 +1093,24 @@ class TestSelectOwningPage(unittest.TestCase):
         result = self.updater._select_owning_page(["p_inventarium", "p_dako"], page_map)
         self.assertEqual(result, page_map["p_dako"])
 
+    def test_importer_row_falls_back_to_root_label(self):
+        # an importer "Document without a page" row has the document as its
+        # url; its root_label still places it (here: the aggregator Гео)
+        page_map = {
+            "p_heo": {
+                "url": "https://drive.google.com/file/d/abc/view",
+                "label": "Heo/1/2/3", "root_label": "Heo",
+                "seq_label": "Heo/00000001/00000002/00000003",
+            },
+            "p_dako": {
+                "url": "https://uk.wikisource.org/wiki/Архів:ДАКО/1/325",
+                "label": "DAKO/1/325", "root_label": "DAKO",
+                "seq_label": "DAKO/00000001/00000325",
+            },
+        }
+        result = self.updater._select_owning_page(["p_heo", "p_dako"], page_map)
+        self.assertEqual(result, page_map["p_dako"])
+
     def test_aggregator_is_known_by_title_not_label(self):
         # a renamed aggregator (new root_label) still loses to a primary archive
         page_map = {
