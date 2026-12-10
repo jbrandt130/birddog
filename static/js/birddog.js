@@ -45,7 +45,7 @@ const closed_icon = "bi-plus-circle-fill";
 const open_icon = "bi-dash-circle-fill";
 
 const ROOT_HUB_TITLE = "Архів:Архіви";
-const ROOT_HUB_LABEL = "HOME";
+const ROOT_HUB_LABEL = "Wiki-Archives";
 
 // ---------------------------------------------------------------------------
 // HELPER FUNCTIONS

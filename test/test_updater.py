@@ -461,8 +461,8 @@ class TestBibliographicalPlacement(unittest.TestCase):
     INVENTORY = "https://commons.wikimedia.org/wiki/File:ДАОО_фонд_18_опис_2.pdf"
 
     @staticmethod
-    def page(level, root_label="DAOO"):
-        return {"level": level, "root_label": root_label}
+    def page(level, root_title="Архів:ДАОО"):
+        return {"level": level, "url": f"https://uk.wikisource.org/wiki/{root_title}/18/2"}
 
     def test_file_on_opus_or_fond_pages_only(self):
         for levels in (["opus"], ["fond"], ["fond", "opus"]):
@@ -479,9 +479,9 @@ class TestBibliographicalPlacement(unittest.TestCase):
         self.assertFalse(is_bibliographical_placement(self.INVENTORY, []))
 
     def test_aggregator_owner_disqualifies(self):
-        # aggregator pages (e.g. Heo) sit at fond depth but link real case files
+        # aggregator pages (e.g. Гео) sit at fond depth but link real case files
         self.assertFalse(is_bibliographical_placement(
-            self.INVENTORY, [self.page("fond", root_label="Heo")]))
+            self.INVENTORY, [self.page("fond", root_title="Архів:Гео")]))
 
     def test_external_document_file_counts(self):
         url = "https://archive.od.gov.ua/wp-content/old-files/EL_ARH/F/0037_11_DAOO.djvu"
@@ -1078,15 +1078,36 @@ class TestSelectOwningPage(unittest.TestCase):
     def test_prefers_primary_archive_over_aggregator(self):
         page_map = {
             "p_inventarium": {
-                "label": "Inventarium/Kyyivska_huberniya", "root_label": "Inventarium",
-                "seq_label": "Inventarium/Kyyivska_huberniya",
+                # deeper than the DAKO page, so only archive priority can
+                # make DAKO win
+                "url": "https://uk.wikisource.org/wiki/Архів:Інвентаріум/Київська_губернія/1/2/3",
+                "label": "Inventarium/Kyyivska_huberniya/1/2/3", "root_label": "Inventarium",
+                "seq_label": "Inventarium/Kyyivska_huberniya/00000001/00000002/00000003",
             },
             "p_dako": {
+                "url": "https://uk.wikisource.org/wiki/Архів:ДАКО/1/325",
                 "label": "DAKO/1/325", "root_label": "DAKO",
                 "seq_label": "DAKO/00000001/00000325",
             },
         }
         result = self.updater._select_owning_page(["p_inventarium", "p_dako"], page_map)
+        self.assertEqual(result, page_map["p_dako"])
+
+    def test_aggregator_is_known_by_title_not_label(self):
+        # a renamed aggregator (new root_label) still loses to a primary archive
+        page_map = {
+            "p_revizki": {
+                "url": "https://uk.wikisource.org/wiki/Архів:Ревізькі_казки_Київської_губернії/1/2/3",
+                "label": "Wiki-Kyiv-Revisions/1/2/3", "root_label": "Wiki-Kyiv-Revisions",
+                "seq_label": "Wiki-Kyiv-Revisions/00000001/00000002/00000003",
+            },
+            "p_dako": {
+                "url": "https://uk.wikisource.org/wiki/Архів:ДАКО/1/325",
+                "label": "DAKO/1/325", "root_label": "DAKO",
+                "seq_label": "DAKO/00000001/00000325",
+            },
+        }
+        result = self.updater._select_owning_page(["p_revizki", "p_dako"], page_map)
         self.assertEqual(result, page_map["p_dako"])
 
     def test_prefers_deeper_label_within_same_archive(self):

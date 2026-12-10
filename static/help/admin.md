@@ -29,6 +29,14 @@ Changes take effect within about a minute.
 
 On the **Archives** tab, site admins can edit each archive's **Label** and **Description**. The save button in the last column turns on once you change a row.
 
+The tab only changes the archive list. To rename an archive everywhere, including the labels already stored on its pages and documents, use the rename utility instead:
+
+1. Pause birddog (`/bad_dog`).
+2. Run `venv/bin/python utility/rename_archive.py --prod OLD-LABEL NEW-LABEL` (or `--local` / `--stage`). It shows what it will change and asks you to type the target name to confirm. OLD-LABEL can also be the archive's wiki title.
+3. Redeploy birddog, so the service re-reads the archive list.
+
+Labels can't contain spaces or `/`. Document filenames are not changed.
+
 ## Database upload
 
 ![Database Upload confirmation](images/database_upload_modal.png)

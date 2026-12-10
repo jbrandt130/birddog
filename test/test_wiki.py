@@ -37,6 +37,8 @@ from birddog.wiki import (
     set_archive_root_redirect,
     find_redirects,
     sweep_archive_root_redirects,
+    archive_priority,
+    is_aggregator_archive,
     refresh_curated_archive_root_labels,
     deduplicate_archive_root_labels,
     mw_page_doc_url,
@@ -1624,6 +1626,19 @@ class TestDynamicArchiveRootRegistry(unittest.TestCase):
 
         self.assertEqual(archive_root_label(other), "SiblingLabel")
 
+    # -- label source (issue #175) --
+
+    def test_page_label_prefers_the_archive_list_label(self):
+        # a rename in the archive list must reach page labels, even for an
+        # archive that also has a curated label
+        register_archive_root(_ARCHIVE_ROOT, label="Renamed-Root")
+        self.assertEqual(page_label(_ARCHIVE_ROOT + "/Ф-1"), "Renamed-Root/F-1")
+
+    def test_page_label_falls_back_to_curated_label_when_unlisted(self):
+        # this store is empty: a curated archive not in the list keeps its
+        # curated label (e.g. a curated root whose page doesn't exist)
+        self.assertEqual(page_label("Архів:Лука_Мала/П-1/1/1"), "Decerkva-MalaLuka/P-1/1/1")
+
     # -- redirect marks (issue #173) --
 
     _REDIRECT_TARGET = "Архів:__RedirectTarget__"
@@ -1720,6 +1735,27 @@ class TestFindRedirects(unittest.TestCase):
         with patch("birddog.wiki.fetch_url", return_value={"query": {}}) as mock_fetch:
             self.assertEqual(find_redirects(titles), {})
         self.assertEqual(mock_fetch.call_count, 3)
+
+
+# ── archive priority (issue #175) ────────────────────────────────────────────
+
+class TestArchivePriority(unittest.TestCase):
+    def test_aggregators_known_by_title(self):
+        self.assertTrue(is_aggregator_archive("Архів:Гео"))
+        self.assertTrue(is_aggregator_archive("Ревізькі_казки_Київської_губернії"))
+        self.assertFalse(is_aggregator_archive("Архів:ДАКО"))
+        self.assertFalse(is_aggregator_archive(None))
+
+    def test_primary_sorts_before_aggregator(self):
+        self.assertLess(archive_priority("Архів:ЦДІАК"), archive_priority("Архів:Інвентаріум"))
+        self.assertLess(archive_priority("Архів:ДАКО"), archive_priority("Архів:Гео"))
+
+    def test_unknown_sorts_after_known_primary_but_before_aggregator(self):
+        self.assertLess(archive_priority("Архів:ДАКО"), archive_priority(None))
+        self.assertLess(archive_priority(None), archive_priority("Архів:Гео"))
+
+    def test_deterministic_tiebreak_by_title(self):
+        self.assertLess(archive_priority("Архів:ДАКО"), archive_priority("Архів:ДАЛО"))
 
 
 # ── get_all_pages ───────────────────────────────────────────────────────────
