@@ -25,6 +25,7 @@ from birddog import ftp
 from birddog.ftp import (
     FTPSiteManager, _join, _depth, _parent, _utc_mtime, _mtime_matches,
     _load_ftp_config, _content_fp, _fp_ftp, _fp_wiki, _parse_wiki_page_url,
+    _bare_name, link_policy_fields,
 )
 
 
@@ -776,13 +777,14 @@ class _MatchDB:
             "Id": self._id, "path": path, "size": size, "mtime": mtime,
             "content_fp": fp, "match_checked": False,
             "type": "file", "suffix": "pdf", "folder": "/x",
+            "filename": path.rsplit("/", 1)[-1],
         }
         self._id += 1
         return self.ftp[path]["Id"]
 
-    def add_doc(self, url, byte_size, fp=None):
-        self.docs[url] = {"Id": self._id, "url": url,
-                          "byte_size": byte_size, "content_fp": fp}
+    def add_doc(self, url, byte_size, fp=None, **fields):
+        self.docs[url] = {"Id": self._id, "url": url, "doc_scope": [],
+                          "byte_size": byte_size, "content_fp": fp, **fields}
         self._id += 1
         return self.docs[url]["Id"]
 
@@ -999,6 +1001,257 @@ class TestMatching(unittest.TestCase):
         self.assertIsNone(db.docs[url]["content_fp"])          # forced re-fingerprint
         self.assertFalse(db.ftp["/a/1.pdf"]["match_checked"])  # same-size candidate
         self.assertFalse(db.ftp["/a/2.pdf"]["match_checked"])  # currently-linked (old size)
+
+
+
+# ---------------------------------------------------------------------------
+# Documents workflow policy for a newly linked Document (user, 2026-12-09)
+
+_DOC_URL = "https://commons.wikimedia.org/wiki/File:x.pdf"
+
+
+def _linked(db, filename="8-1-1", ftp_path="/Cherkassy/8-1-1.pdf", **doc_fields):
+    """One FTP row and one byte-identical Document, ready to be match-checked."""
+    fid = db.add_ftp(ftp_path, 500, fp="500:h:t")
+    did = db.add_doc(_DOC_URL, 500, fp="500:h:t", filename=filename, **doc_fields)
+    return fid, did
+
+
+class TestBareName(unittest.TestCase):
+    def test_strips_only_a_pdf_suffix(self):
+        self.assertEqual(_bare_name("8-1-1.pdf"), "8-1-1")
+        self.assertEqual(_bare_name("8-1-1.PDF"), "8-1-1")
+        self.assertEqual(_bare_name(" 8-1-1.pdf "), "8-1-1")
+        self.assertEqual(_bare_name("DAHMO-5-1-4"), "DAHMO-5-1-4")
+        self.assertEqual(_bare_name("DAHMO-5.1.4"), "DAHMO-5.1.4")   # not a suffix
+        self.assertEqual(_bare_name(None), "")
+
+
+class TestLinkPolicyFields(unittest.TestCase):
+    """link_policy_fields() on its own: the rules, with no database."""
+
+    # -- rule 1: a save with no save_status is a finished save ------------
+
+    def test_blank_save_status_becomes_complete(self):
+        doc = {"filename": "8-1-1", "process_code": "save"}
+        self.assertEqual(link_policy_fields(doc, ["8-1-1.pdf"]),
+                         {"save_status": "complete"})
+
+    def test_nothing_to_write_when_already_complete(self):
+        doc = {"filename": "8-1-1", "process_code": "save",
+               "save_status": "complete"}
+        self.assertEqual(link_policy_fields(doc, ["8-1-1.pdf"]), {})
+
+    def test_scheduled_is_left_alone(self):
+        # the uploader may be mid-transfer and settles the row itself
+        doc = {"filename": "8-1-1", "process_code": "save",
+               "save_status": "scheduled"}
+        self.assertEqual(link_policy_fields(doc, ["8-1-1.pdf"]), {})
+
+    # -- rule 3: a save_status the link contradicts ----------------------
+
+    def test_contradicted_save_status_is_flagged_not_rewritten(self):
+        for status in ("pending", "error", "collision"):
+            doc = {"filename": "8-1-1", "process_code": "save",
+                   "save_status": status}
+            fields = link_policy_fields(doc, ["8-1-1.pdf"])
+            self.assertTrue(fields["anomaly"], status)
+            self.assertTrue(fields["anomaly_comment"].startswith(ftp._STATUS_ANOMALY))
+            self.assertIn(status, fields["anomaly_comment"])
+            self.assertNotIn("save_status", fields, status)
+
+    # -- rule 2: any other process code ----------------------------------
+
+    def test_other_process_code_is_flagged_not_rewritten(self):
+        doc = {"filename": "8-1-1", "process_code": "reject"}
+        fields = link_policy_fields(doc, ["8-1-1.pdf"])
+        self.assertTrue(fields["anomaly"])
+        self.assertTrue(fields["anomaly_comment"].startswith(ftp._CODE_ANOMALY))
+        self.assertIn("reject", fields["anomaly_comment"])
+        self.assertNotIn("process_code", fields)
+        self.assertNotIn("save_status", fields)      # rule 1 is for saves only
+
+    def test_blank_process_code_is_flagged(self):
+        fields = link_policy_fields({"filename": "8-1-1"}, ["8-1-1.pdf"])
+        self.assertIn("(blank)", fields["anomaly_comment"])
+
+    def test_code_anomaly_wins_over_the_status_check(self):
+        # a non-save document's save_status is moot; one anomaly, not two
+        doc = {"filename": "8-1-1", "process_code": "reject",
+               "save_status": "pending"}
+        comment = link_policy_fields(doc, ["8-1-1.pdf"])["anomaly_comment"]
+        self.assertTrue(comment.startswith(ftp._CODE_ANOMALY))
+        self.assertNotIn(ftp._STATUS_ANOMALY, comment)
+
+    # -- rule 4: the file-name check -------------------------------------
+
+    def test_filename_match_ignores_suffix_and_case(self):
+        doc = {"filename": "8-1-1.pdf", "process_code": "save",
+               "save_status": "complete"}
+        self.assertEqual(link_policy_fields(doc, ["8-1-1.PDF"]), {})
+
+    def test_mismatch_flags_an_anomaly(self):
+        doc = {"filename": "DAHMO-5-1-4", "process_code": "save",
+               "save_status": "complete"}
+        fields = link_policy_fields(doc, ["8-1-1.pdf", "9-9-9.pdf"])
+        self.assertTrue(fields["anomaly"])
+        self.assertTrue(fields["anomaly_comment"].startswith(ftp._FILENAME_ANOMALY))
+        self.assertIn("'DAHMO-5-1-4'", fields["anomaly_comment"])
+        self.assertIn("8-1-1, 9-9-9", fields["anomaly_comment"])
+
+    def test_match_on_any_linked_file_is_enough(self):
+        doc = {"filename": "8-1-1", "process_code": "save",
+               "save_status": "complete"}
+        self.assertEqual(link_policy_fields(doc, ["9-9-9.pdf", "8-1-1.pdf"]), {})
+
+    def test_blank_filename_is_a_mismatch(self):
+        doc = {"filename": "", "process_code": "save", "save_status": "complete"}
+        fields = link_policy_fields(doc, ["8-1-1.pdf"])
+        self.assertTrue(fields["anomaly"])
+        self.assertIn("no file name", fields["anomaly_comment"])
+
+    def test_long_name_list_is_truncated(self):
+        names = [f"{n}-1-1.pdf" for n in range(10)]
+        doc = {"filename": "zz", "process_code": "save", "save_status": "complete"}
+        comment = link_policy_fields(doc, names)["anomaly_comment"]
+        self.assertIn("(+7 more)", comment)
+
+    # -- the comment itself ----------------------------------------------
+
+    def test_two_reasons_make_two_segments(self):
+        doc = {"filename": "zz", "process_code": "reject"}
+        comment = link_policy_fields(doc, ["8-1-1.pdf"])["anomaly_comment"]
+        first, second = comment.split(ftp._ANOMALY_SEP)
+        self.assertTrue(first.startswith(ftp._CODE_ANOMALY))
+        self.assertTrue(second.startswith(ftp._FILENAME_ANOMALY))
+
+    def test_hand_written_anomaly_comment_is_kept(self):
+        doc = {"filename": "zz", "process_code": "save", "save_status": "complete",
+               "anomaly": True, "anomaly_comment": "page 3 is upside down"}
+        fields = link_policy_fields(doc, ["8-1-1.pdf"])
+        self.assertTrue(fields["anomaly_comment"].startswith("page 3 is upside down; "))
+        self.assertNotIn("anomaly", fields)        # already flagged
+
+    def test_own_anomaly_is_cleared_when_nothing_is_wrong(self):
+        doc = {"filename": "8-1-1", "process_code": "save", "save_status": "complete",
+               "anomaly": True,
+               "anomaly_comment": ftp._FILENAME_ANOMALY + ": document has ..."}
+        self.assertEqual(link_policy_fields(doc, ["8-1-1.pdf"]),
+                         {"anomaly": False, "anomaly_comment": ""})
+
+    def test_every_marker_is_cleared(self):
+        for marker in ftp._ANOMALY_MARKERS:
+            doc = {"filename": "8-1-1", "process_code": "save",
+                   "save_status": "complete", "anomaly": True,
+                   "anomaly_comment": marker + ": stale"}
+            self.assertEqual(link_policy_fields(doc, ["8-1-1.pdf"]),
+                             {"anomaly": False, "anomaly_comment": ""}, marker)
+
+    def test_hand_written_anomaly_survives_clearing_our_own(self):
+        doc = {"filename": "8-1-1", "process_code": "save", "save_status": "complete",
+               "anomaly": True,
+               "anomaly_comment": "page 3 is upside down; "
+                                  + ftp._FILENAME_ANOMALY + ": document has ..."}
+        self.assertEqual(link_policy_fields(doc, ["8-1-1.pdf"]),
+                         {"anomaly_comment": "page 3 is upside down"})
+
+
+class TestLinkPolicyOnMatch(unittest.TestCase):
+    """The policy as the match-check pass applies it."""
+
+    def test_new_link_completes_the_save(self):
+        db = _MatchDB()
+        fid, did = _linked(db, filename="8-1-1", process_code="save")
+        _match_tracker(db)._drain_match_queue()
+        doc = db.docs[_DOC_URL]
+        self.assertIn((fid, did), db.links)
+        self.assertEqual(doc["save_status"], "complete")
+        self.assertFalse(doc.get("anomaly"))
+
+    def test_new_link_flags_a_filename_mismatch(self):
+        db = _MatchDB()
+        _linked(db, filename="DAHMO-5-1-4", process_code="save")
+        _match_tracker(db)._drain_match_queue()
+        doc = db.docs[_DOC_URL]
+        self.assertTrue(doc["anomaly"])
+        self.assertIn("8-1-1", doc["anomaly_comment"])
+        self.assertEqual(doc["save_status"], "complete")   # rule 1 still applies
+
+    def test_new_link_on_a_rejected_document_flags_it(self):
+        db = _MatchDB()
+        _linked(db, filename="8-1-1", process_code="reject")
+        _match_tracker(db)._drain_match_queue()
+        doc = db.docs[_DOC_URL]
+        self.assertTrue(doc["anomaly"])
+        self.assertIn("reject", doc["anomaly_comment"])
+        self.assertEqual(doc["process_code"], "reject")    # never rewritten
+        self.assertIsNone(doc.get("save_status"))
+
+    def test_a_later_pass_leaves_a_settled_document_alone(self):
+        db = _MatchDB()
+        _linked(db, filename="8-1-1", process_code="save")
+        mgr = _match_tracker(db)
+        mgr._drain_match_queue()
+        db.docs[_DOC_URL].update(process_code="check", save_status=None)
+
+        db.ftp["/Cherkassy/8-1-1.pdf"]["match_checked"] = False   # re-queued
+        writes = []
+        real_update = db.update
+        db.update = lambda table, recs: (writes.append((table, recs)),
+                                         real_update(table, recs))[1]
+        mgr._drain_match_queue()
+
+        self.assertEqual(db.docs[_DOC_URL]["process_code"], "check")
+        self.assertFalse(db.docs[_DOC_URL].get("anomaly"))   # not re-flagged
+        self.assertEqual([t for t, _ in writes], [])
+
+    def test_second_matching_link_clears_the_anomaly(self):
+        db = _MatchDB()
+        _linked(db, filename="9-9-9", process_code="save")
+        _match_tracker(db)._drain_match_queue()
+        self.assertTrue(db.docs[_DOC_URL]["anomaly"])
+
+        db.add_ftp("/Odessa/9-9-9.pdf", 500, fp="500:h:t")
+        _match_tracker(db)._drain_match_queue()
+        doc = db.docs[_DOC_URL]
+        self.assertFalse(doc["anomaly"])
+        self.assertEqual(doc["anomaly_comment"], "")
+
+    def test_an_already_matching_link_prevents_an_anomaly(self):
+        # the newly linked file is named differently, but another FTP file the
+        # Document is already linked to carries its name
+        db = _MatchDB()
+        _linked(db, filename="8-1-1", process_code="save")
+        _match_tracker(db)._drain_match_queue()
+        self.assertFalse(db.docs[_DOC_URL].get("anomaly"))
+
+        db.add_ftp("/Odessa/9-9-9.pdf", 500, fp="500:h:t")   # same bytes
+        _match_tracker(db)._drain_match_queue()
+        self.assertEqual(len(db.links), 2)
+        self.assertFalse(db.docs[_DOC_URL].get("anomaly"))
+
+    def test_no_stamp_without_a_link(self):
+        db = _MatchDB()
+        db.add_ftp("/a/1.pdf", 500, fp="500:h:t")
+        db.add_doc(_DOC_URL, 500, fp="500:OTHER:t", filename="8-1-1",
+                   process_code="save")
+        _match_tracker(db)._drain_match_queue()
+        self.assertEqual(db.links, set())
+        self.assertIsNone(db.docs[_DOC_URL].get("save_status"))
+
+    def test_policy_write_failure_leaves_the_link(self):
+        db = _MatchDB()
+        fid, did = _linked(db, filename="8-1-1", process_code="save")
+
+        def boom(table, records):
+            if table == ftp._DOC_TABLE and any("save_status" in r for r in records):
+                raise RuntimeError("nocodb blip")
+            return []
+
+        db.update = boom
+        _match_tracker(db)._drain_match_queue()
+        self.assertIn((fid, did), db.links)
+        self.assertTrue(db.ftp["/Cherkassy/8-1-1.pdf"]["match_checked"])
 
 
 if __name__ == "__main__":

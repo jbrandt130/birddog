@@ -3,6 +3,7 @@ from datetime import date
 
 from birddog.abstract_database import And, Or
 from birddog.documents import (
+    ACTIONS,
     BLANK,
     IMPLICIT_FILTERS,
     DocumentAccessError,
@@ -125,7 +126,8 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(allowed_actions(doc("reject")), ["check", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("postpone")), ["check", "reject", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("defer")), ["check", "reject", "save", "anomaly"])
-        self.assertEqual(allowed_actions(doc("save")), ["anomaly"])
+        # a "save" with no save_status offers what pending does (see SaveStatusTest)
+        self.assertEqual(allowed_actions(doc("save")), ["schedule", "check", "reject", "defer", "postpone", "anomaly"])
         self.assertEqual(allowed_actions(doc("duplicate")), ["anomaly"])
         self.assertEqual(allowed_actions(doc("check", anomaly=True))[-1], "clear_anomaly")
 
@@ -141,7 +143,10 @@ class SaveStatusTest(unittest.TestCase):
         self.assertEqual(allowed_actions(save_doc("error")), ["schedule", "reject", "anomaly"])
         self.assertEqual(allowed_actions(save_doc("collision")), ["schedule", "reject", "anomaly"])
         self.assertEqual(allowed_actions(save_doc("complete")), ["anomaly"])
-        self.assertEqual(allowed_actions(save_doc(None)), ["anomaly"])
+        # blank is an import's unverified claim; it offers pending's moves, and
+        # scheduling it is how it gets verified (user, 2026-12-10)
+        for blank in (None, ""):
+            self.assertEqual(allowed_actions(save_doc(blank)), ["schedule", "check", "reject", "defer", "postpone", "anomaly"], blank)
 
     def test_schedule_and_unschedule(self):
         self.assertEqual(plan_update(save_doc("pending"), ADMIN, action="schedule"), {"save_status": "scheduled"})
@@ -149,10 +154,24 @@ class SaveStatusTest(unittest.TestCase):
                                      curated={"filename": "5-1-4b"}),
                          {"filename": "5-1-4b", "save_status": "scheduled"})
         self.assertEqual(plan_update(save_doc("scheduled"), ADMIN, action="unschedule"), {"save_status": "pending"})
+        self.assertEqual(plan_update(save_doc(None), ADMIN, action="schedule"), {"save_status": "scheduled"})
         with self.assertRaises(DocumentError):
             plan_update(save_doc("complete"), ADMIN, action="schedule")
         with self.assertRaises(DocumentError):
             plan_update(doc("check"), ADMIN, action="schedule")
+
+    def test_no_action_writes_complete(self):
+        # "complete" is evidence, not an assertion: only the FTP link policy
+        # (ftp.py) or the uploader may write it, never a curator's action
+        for status in (None, "pending", "scheduled", "error", "collision", "complete"):
+            for action in ACTIONS:
+                d = save_doc(status)
+                if action not in allowed_actions(d):
+                    continue
+                planned = plan_update(d, ADMIN, action=action,
+                                      anomaly_comment="x", comment=None)
+                self.assertNotEqual(planned.get("save_status"), "complete",
+                                    f"{status} + {action}")
 
     def test_schedule_is_doc_admin_only(self):
         # a document visible to others never offers schedule; check the explicit guard too
@@ -160,7 +179,8 @@ class SaveStatusTest(unittest.TestCase):
             plan_update(save_doc("pending"), ["doc_escalate"], action="schedule")
 
     def test_leaving_save_clears_save_settings(self):
-        for status, action in (("pending", "postpone"), ("pending", "check"), ("collision", "reject"), ("error", "reject")):
+        for status, action in (("pending", "postpone"), ("pending", "check"), ("collision", "reject"),
+                              ("error", "reject"), (None, "check"), (None, "reject")):
             self.assertEqual(plan_update(save_doc(status), ADMIN, action=action),
                              {"process_code": action, "save_status": None, "index_process_type": None})
         with self.assertRaises(DocumentError):

@@ -35,6 +35,13 @@ no fingerprint match means not the same file, so no link. A PDF row re-enters th
 view when its size or mtime changes, and on_documents_changed() puts affected
 rows back in the view when a Document is written.
 
+A Document that gets linked to an FTP file is already on the repo, so
+_apply_link_policy() settles its save state (policy, user 2026-12-10): a save
+with no save_status becomes "complete", and anything the link contradicts is
+flagged for a curator rather than rewritten - a process code that is not
+"save", a save_status of pending, error or collision, or a document file name
+matching none of the FTP files it is linked to.
+
 The reference walk lives in notebooks/sftp.ipynb; matching experiments are in
 notebooks/FTP Sync.ipynb.
 """
@@ -77,6 +84,26 @@ _KEEP_SUFFIXES          = frozenset({"pdf"})
 
 _FTP_DEFAULT_LINK_BATCH = 200     # FTP rows match-checked per heartbeat
 _MATCH_FLUSH_EVERY      = 25      # persist match_checked in sub-batches (interruptible)
+
+# Documents workflow policy for a Document newly linked to an FTP file (user,
+# 2026-12-10): the file is on the repo already, so an unfinished save is
+# finished and anything else is flagged. See FTPSiteManager._apply_link_policy.
+_SAVE_CODE              = "save"          # process_code
+_SAVE_COMPLETE          = "complete"      # save_status
+# save_status values a link does not contradict: "complete" is the end state,
+# and "scheduled" is most likely the uploader having just finished the transfer
+# (or being caught mid-flight), which it settles itself. "pending", "error" and
+# "collision" each contradict a file that is demonstrably on the repo already.
+_SAVE_STATUS_SETTLED    = (_SAVE_COMPLETE, "scheduled")
+# anomaly_comment markers: the leading text of each segment this policy owns
+_CODE_ANOMALY           = "FTP link without a save"
+_STATUS_ANOMALY         = "FTP link with an unfinished save"
+_FILENAME_ANOMALY       = "FTP file name mismatch"
+_ANOMALY_MARKERS        = (_CODE_ANOMALY, _STATUS_ANOMALY, _FILENAME_ANOMALY)
+_ANOMALY_SEP            = "; "    # segments within one anomaly_comment
+_ANOMALY_NAMES_SHOWN    = 3       # FTP names listed in a mismatch comment
+_POLICY_DOC_FIELDS      = ["Id", "url", "filename", "process_code",
+                           "save_status", "anomaly", "anomaly_comment"]
 
 # content fingerprint: sha1 of the first and last _FP_CHUNK bytes, plus the byte
 # size. Equal fingerprints imply byte-identical files (validated empirically -
@@ -209,6 +236,109 @@ def _fp_ftp(sftp, path, size):
         f.seek(size - _FP_CHUNK, 0)
         tail = f.read(_FP_CHUNK)
     return _content_fp(size, head, tail)
+
+
+def _bare_name(name):
+    """A file name without its .pdf suffix (FTP rows only keep pdfs)."""
+    name = (name or "").strip()
+    return name[:-4] if name[-4:].lower() == ".pdf" else name
+
+
+def _name_matches(doc, ftp_names):
+    """True when the Document's file name is one of `ftp_names`, minus suffix."""
+    filename = _bare_name(doc.get("filename")).casefold()
+    return bool(filename) and any(
+        filename == _bare_name(n).casefold() for n in ftp_names)
+
+
+def _mismatch_comment(filename, ftp_names):
+    """The anomaly comment for a Document whose file name matches no FTP file."""
+    shown = sorted({_bare_name(n) for n in ftp_names if n})
+    extra = len(shown) - _ANOMALY_NAMES_SHOWN
+    listed = ", ".join(shown[:_ANOMALY_NAMES_SHOWN])
+    if extra > 0:
+        listed += f" (+{extra} more)"
+    has = f"file name {filename!r}" if filename else "no file name"
+    return (f"{_FILENAME_ANOMALY}: document has {has}, "
+            f"FTP file(s) {listed or '(none)'}")
+
+
+def _save_status(doc):
+    """The Document's stored save_status, "" when it is blank."""
+    return str(doc.get("save_status") or "").strip()
+
+
+def _code_comment(process_code):
+    """The anomaly comment for a linked Document that is not a save."""
+    return (f"{_CODE_ANOMALY}: the file is on the FTP repo, but the document's "
+            f"process code is {process_code or '(blank)'}")
+
+
+def _status_comment(save_status):
+    """The anomaly comment for a linked save whose save_status contradicts it."""
+    return (f"{_STATUS_ANOMALY}: the file is on the FTP repo, but the document's "
+            f"save status is {save_status}")
+
+
+def _anomaly_fields(doc, ftp_names):
+    """
+    {anomaly, anomaly_comment} for the policy's own checks, or {} when nothing
+    changes.
+
+    The comment holds one "; "-separated segment per anomaly. Segments this
+    policy owns (those opening with one of _ANOMALY_MARKERS) are rewritten or
+    dropped on every pass; any other segment is left exactly as it is, so a
+    hand-written note survives, and the flag is only lowered when no segment
+    is left at all.
+    """
+    mine = []
+    code, status = doc.get("process_code"), _save_status(doc)
+    if code != _SAVE_CODE:
+        mine.append(_code_comment(code))
+    elif status and status not in _SAVE_STATUS_SETTLED:
+        mine.append(_status_comment(status))
+    if not _name_matches(doc, ftp_names):
+        mine.append(_mismatch_comment((doc.get("filename") or "").strip(), ftp_names))
+
+    comment = (doc.get("anomaly_comment") or "").strip()
+    others = [s for s in (part.strip() for part in comment.split(_ANOMALY_SEP))
+              if s and not s.startswith(_ANOMALY_MARKERS)]
+    want_comment = _ANOMALY_SEP.join(others + mine)
+    was = bool(doc.get("anomaly"))
+    want_anomaly = bool(mine) or (was and bool(others))
+    fields = {}
+    if want_comment != comment:
+        fields["anomaly_comment"] = want_comment
+    if want_anomaly != was:
+        fields["anomaly"] = want_anomaly
+    return fields
+
+
+def link_policy_fields(doc, ftp_names):
+    """
+    The fields to write on a Document linked to FTP file(s) named `ftp_names`
+    (file names as the FTP Site table holds them, suffix and all), or {} when
+    it already satisfies the policy (user, 2026-12-10):
+
+      1. a "save" with a blank save_status becomes "complete" - the file is on
+         the repo, so that save is done rather than merely claimed by an import
+      2. any other process code is flagged as an anomaly, with the code in the
+         comment. The code itself is never rewritten: it changes only through a
+         curator's own action (see documents.py), and the link is evidence for
+         that decision, not the decision itself
+      3. a save_status the link contradicts - pending, error or collision - is
+         flagged as an anomaly as well, and left as it stands
+      4. a file name matching none of the linked FTP file names, minus suffix,
+         is flagged as an anomaly too, with the names in the comment
+
+    `doc` needs _POLICY_DOC_FIELDS. Only changed fields come back, so applying
+    the policy twice writes nothing the second time.
+    """
+    fields = {}
+    if doc.get("process_code") == _SAVE_CODE and not _save_status(doc):
+        fields["save_status"] = _SAVE_COMPLETE
+    fields.update(_anomaly_fields(doc, ftp_names))
+    return fields
 
 
 def _parse_wiki_page_url(url):
@@ -701,6 +831,7 @@ class FTPSiteManager(HeartbeatManager):
 
         started = time.monotonic()
         done = added = removed = matched = conflicts = no_peer = deferred = 0
+        stamped = 0
         reconnects = 0
         wiki_down_streak = 0               # consecutive rows whose wiki fp failed
         pending = []                       # {path, match_checked[, content_fp]} to persist
@@ -717,10 +848,11 @@ class FTPSiteManager(HeartbeatManager):
         for row in rows:
             path = row["path"]
             try:
-                a, r, n_cand, n_match, update, complete = self._reconcile_ftp_row(
-                    sftp, row)
+                a, r, n_cand, n_match, update, complete, n_stamped = (
+                    self._reconcile_ftp_row(sftp, row))
                 added += a
                 removed += r
+                stamped += n_stamped
                 if complete:
                     wiki_down_streak = 0
                     matched += bool(n_match)
@@ -792,17 +924,20 @@ class FTPSiteManager(HeartbeatManager):
             f"FTPSiteManager: match check - {done} row(s) in "
             f"{time.monotonic() - started:.0f}s: {matched} matched, "
             f"{conflicts} size-collision no fp-match, {no_peer} no size peer; "
-            f"{added} link(s) added, {removed} removed{defer}{recon}{more}"
+            f"{added} link(s) added, {removed} removed, "
+            f"{stamped} document(s) stamped by the link policy"
+            f"{defer}{recon}{more}"
         )
 
     def _reconcile_ftp_row(self, sftp, row):
         """
         Ensure this PDF row's links to Documents reflect content-fingerprint
         equality. Returns (links_added, links_removed, n_candidates, n_matched,
-        row_update, complete). row_update is the {path[, content_fp]} record to
-        persist; the caller adds match_checked. complete is False when a
-        candidate Document's fingerprint could not be fetched this pass - the
-        caller must then leave the row unchecked for a retry.
+        row_update, complete, policy_stamped). row_update is the
+        {path[, content_fp]} record to persist; the caller adds match_checked.
+        complete is False when a candidate Document's fingerprint could not be
+        fetched this pass - the caller must then leave the row unchecked for a
+        retry. policy_stamped counts the Documents the link policy wrote.
         """
         path, row_id, size = row["path"], row["Id"], row.get("size")
         update = {"path": path}
@@ -841,9 +976,11 @@ class FTPSiteManager(HeartbeatManager):
         # never drop a link on incomplete information: a doc that failed to
         # fingerprint this pass would look unmatched when it may still match.
         remove = sorted(current - desired) if complete else []
+        stamped = 0
         if add:
             self._db.create_links(_FTP_TABLE, _FTP_LINK_FIELD, row_id, add)
             _logger.info(f"FTPSiteManager: linked {path} -> {len(add)} document(s)")
+            stamped = self._apply_link_policy(add, PurePosixPath(path).name)
         if remove:
             self._db.delete_links(_FTP_TABLE, _FTP_LINK_FIELD, row_id, remove)
             _logger.info(
@@ -854,7 +991,61 @@ class FTPSiteManager(HeartbeatManager):
                 f"FTPSiteManager: {path} - {len(docs)} same-size document(s), no "
                 f"fingerprint match (source file differs or was replaced upstream)"
             )
-        return len(add), len(remove), len(docs), len(desired), update, complete
+        return (len(add), len(remove), len(docs), len(desired), update, complete,
+                stamped)
+
+    def _apply_link_policy(self, doc_ids, row_name):
+        """
+        Apply link_policy_fields() to the Documents just linked to the FTP file
+        named `row_name` and return the number written. Only newly linked
+        Documents are considered: a later pass over a re-queued row must not
+        raise an anomaly again on a document a curator has already settled.
+
+        A failed write is logged and skipped rather than raised: the links
+        themselves are sound, and the drain loop would otherwise leave the row
+        unchecked for a retry that no longer has any link to stamp.
+        """
+        doc_ids = list(doc_ids)
+        if not doc_ids:
+            return 0
+        updates = []
+        for doc in self._db.read(_DOC_TABLE, doc_ids, fields=_POLICY_DOC_FIELDS):
+            if not doc.get("url"):            # link to a record no longer there
+                continue
+            names = [row_name] if row_name else []
+            if not _name_matches(doc, names):
+                # this file is not the one the Document is named after, but the
+                # Document may be linked to others that are: weigh the file-name
+                # check against every FTP file it holds before flagging it. A
+                # match here needs no such round trip, which is the usual case.
+                names = self._linked_ftp_names(doc["Id"])
+            fields = link_policy_fields(doc, names)
+            if fields:
+                updates.append({"url": doc["url"], **fields})
+        if not updates:
+            return 0
+        try:
+            self._db.update(_DOC_TABLE, updates)
+        except Exception as e:
+            _logger.warning(
+                f"FTPSiteManager: link policy write failed for "
+                f"{len(updates)} document(s): {e}"
+            )
+            return 0
+        for u in updates:
+            changed = ", ".join(f"{k}={v!r}" for k, v in u.items() if k != "url")
+            _logger.info(f"FTPSiteManager: link policy - {u['url']}: {changed}")
+        return len(updates)
+
+    def _linked_ftp_names(self, doc_id):
+        """The file names of every FTP row linked to this Document."""
+        ids = self._db.get_links(_DOC_TABLE, _DOC_LINK_FIELD, doc_id)
+        names = []
+        for row in self._db.read(_FTP_TABLE, list(ids), fields=["filename", "path"]):
+            name = row.get("filename") or PurePosixPath(row.get("path") or "").name
+            if name:
+                names.append(name)
+        return names
 
     def _ensure_ftp_fp(self, sftp, path, size, stored):
         """

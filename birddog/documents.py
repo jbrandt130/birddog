@@ -82,10 +82,21 @@ IMPLICIT_FILTERS = (
 # schedule/unschedule move it between pending and scheduled (the uploader
 # takes scheduled ones and sets complete, error or collision); error and
 # collision can be retried (after a filename change for a collision) or
-# rejected. Blank (imported, already saved) and complete offer nothing.
+# rejected. Complete offers nothing.
+#
+# Blank offers what pending does (user, 2026-12-10): it is an import's
+# unverified claim that the document was saved, and pending is that same claim
+# queued to be made true, so the moves are the same. Scheduling it is the way
+# to verify it - the uploader either puts the file on the repo and sets
+# complete itself, or reports a collision for someone to look at. There is
+# deliberately no action that writes "complete": only birddog finding the
+# document's bytes on the repo (see ftp.py link_policy_fields) or the uploader
+# putting them there may do that, never a person asserting it.
+#
 # Leaving save clears save_status and index_process_type.
 SAVE_STATUSES = ("pending", "scheduled", "error", "collision", "complete")
 SAVE_STATUS_ACTIONS = {
+    BLANK:       ("schedule", "check", "reject", "defer", "postpone"),
     "pending":   ("schedule", "check", "reject", "defer", "postpone"),
     "scheduled": ("unschedule",),
     "error":     ("schedule", "reject"),
