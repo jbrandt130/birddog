@@ -55,7 +55,7 @@ Tick the checkboxes of several rows to edit them together. Changes you make in t
 
 ## Moving a document through the workflow
 
-The toolbar above the editor shows the whole workflow. An action that does not apply to the selected documents is greyed out rather than hidden; hover it to see when it does apply. **Review**, for example, is greyed until the document reaches *check*, and **Escalate** until it reaches *review*.
+The toolbar above the editor shows the whole workflow. An action that does not apply to the selected documents is greyed out rather than hidden; hover it to see when it does apply. **Escalate**, for example, is greyed on a document at *check*, because from there the next step is *review*.
 
 Stages your privilege can never reach are left out altogether. A checker only ever sees documents at *check*, so **Escalate**, which applies to documents at *review*, is not shown at all.
 
@@ -65,11 +65,13 @@ When several documents are ticked, an action is active only if it applies to eve
 
 | From | Actions |
 |---|---|
-| new (or blank) | Check, Reject, Defer, Postpone, Save |
+| new (or blank) | Check, Review, Escalate, Reject, Defer, Postpone, Save |
 | check | Review, Reject, Defer, Postpone, Save |
 | review | Escalate, Reject, Defer, Postpone, Save |
 | escalate | Reject, Defer, Postpone, Save |
 | reject, defer, postpone | Back to check, Reject, Save |
+
+A *new* document is triage: every forward stage is open at once, so whoever works the new queue can send each document straight to the stage it needs instead of passing everything through *check*. After that the stages run in order, *check* to *review* to *escalate*. Only doc admins see *new*.
 
 What the codes mean:
 

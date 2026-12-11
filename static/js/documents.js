@@ -501,8 +501,8 @@ const QUEUE_ACTIONS = ["schedule", "unschedule"];
 // documents.CODE_ACTIONS); these strings only explain it.
 const WHEN_AVAILABLE = {
   check:    "Available for a new document, or to send one back from reject, defer, postpone or save",
-  review:   "Available once the document is at check",
-  escalate: "Available once the document is at review",
+  review:   "Available for a new document, or one at check",
+  escalate: "Available for a new document, or one at review",
 };
 
 // documents the buttons act on: the ticked rows, else the focused one

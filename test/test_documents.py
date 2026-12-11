@@ -135,8 +135,10 @@ class ListFilterTest(unittest.TestCase):
 class ActionsTest(unittest.TestCase):
 
     def test_allowed_actions(self):
-        self.assertEqual(allowed_actions(doc(None)), ["check", "reject", "defer", "postpone", "save", "anomaly"])
-        self.assertEqual(allowed_actions(doc("new")), ["check", "reject", "defer", "postpone", "save", "anomaly"])
+        # new and blank are triage: every forward stage is reachable at once
+        triage = ["check", "review", "escalate", "reject", "defer", "postpone", "save", "anomaly"]
+        self.assertEqual(allowed_actions(doc(None)), triage)
+        self.assertEqual(allowed_actions(doc("new")), triage)
         self.assertEqual(allowed_actions(doc("check")), ["review", "reject", "defer", "postpone", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("review")), ["escalate", "reject", "defer", "postpone", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("escalate")), ["reject", "defer", "postpone", "save", "anomaly"])

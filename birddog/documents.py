@@ -46,9 +46,15 @@ END_CODES = ("reject", "defer", "save")
 # anomaly is offered for every code on top of these. "check" from reject,
 # defer or postpone is shown as "Back to check". Only doc_admin sees
 # postponed documents, so postponing takes a document out of other users' lists.
+#
+# new and blank reach review and escalate directly (user, 2026-12-11): the
+# first pass is triage, so whoever works the new queue sends each document to
+# the stage it actually needs, rather than pushing everything through check
+# and making the checker move it on again. Only doc_admin sees new or blank,
+# so this widens nobody else's options.
 CODE_ACTIONS = {
-    BLANK:      ("check", "reject", "defer", "postpone", "save"),
-    "new":      ("check", "reject", "defer", "postpone", "save"),
+    BLANK:      ("check", "review", "escalate", "reject", "defer", "postpone", "save"),
+    "new":      ("check", "review", "escalate", "reject", "defer", "postpone", "save"),
     "check":    ("review", "reject", "defer", "postpone", "save"),
     "review":   ("escalate", "reject", "defer", "postpone", "save"),
     "escalate": ("reject", "defer", "postpone", "save"),
