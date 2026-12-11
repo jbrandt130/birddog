@@ -24,7 +24,7 @@ Only documents that are linked, have valid lookups and have been checked for dup
 ## Finding documents
 
 - **Label prefix** -- show only documents under an archive, fond, opus or case, e.g. `DACHKO/R-279`. The **Documents** button on a Browse Wiki page fills this in for you.
-- **Process code** -- show one stage of the workflow.
+- **Process code** -- show one stage of the workflow, or **any** to see every stage you can see at once. Picking *any* adds the Process code column the first time, so you can tell the rows apart; drop it again from **Columns** if you would rather not have it. With a mixed list, a toolbar action is active only when it applies to every document you have ticked.
 - **Anomalies only** -- show only flagged documents. *(escalate, doc admin)*
 - **Columns** -- choose which columns to show. Drag a column edge to resize it; click a heading to sort.
 - **Rows** and the arrows at the bottom page through the list.

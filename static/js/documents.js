@@ -65,6 +65,10 @@ const COLUMN_DEFS = [
 const FIXED_COLS = [{key: "_sel", w: 34}, {key: "label", title: "Label", w: 190}];
 const DEFAULT_COLUMNS = ["page_native_description", "page_description", "years", "page_count", "byte_size", "doc_type", "last_updated"];
 const MIN_COL_W = 50;
+// process-code filter: "*" is an explicit "any", null is "not chosen yet"
+// (the first visit then lands on the first code the user can see)
+const ANY_CODE = "*";
+const anyCode = () => prefs.pcFilter === ANY_CODE;
 const THUMB_WIDTHS = [120, 250, 330, 500, 960, 1280, 1920];   // standard Wikimedia widths
 
 // ---------- state ----------
@@ -175,7 +179,9 @@ async function loadPrefs() {
 // ---------- loading ----------
 function filterParams() {
   const q = new URLSearchParams();
-  if (prefs.pcFilter !== null && prefs.pcFilter !== undefined) q.set("process_code", prefs.pcFilter === "" ? "(blank)" : prefs.pcFilter);
+  // absent: every code the user can see, which is what "any" asks for
+  if (prefs.pcFilter !== null && prefs.pcFilter !== undefined && !anyCode())
+    q.set("process_code", prefs.pcFilter === "" ? "(blank)" : prefs.pcFilter);
   const prefix = normPrefix();
   if (prefix) q.set("prefix", prefix);
   if (prefs.anomalyOnly && state.seesAnomalies) q.set("anomalies", "1");
@@ -265,14 +271,23 @@ function renderFilters() {
   const PC_BUTTON_ORDER = ["new", "check", "save", "reject", "defer", "postpone", "review", "escalate"];
   const rank = c => { const i = PC_BUTTON_ORDER.indexOf(c); return i < 0 ? PC_BUTTON_ORDER.length + (c ? 0 : 1) : i; };
   const grp = $("dt-pc-filter");
-  grp.innerHTML = [...codes].sort((a, b) => rank(a) - rank(b)).map(c => {
-    const id = `dt-pcf-${c || "blank"}`;
+  const opts = [[ANY_CODE, "any", "Every process code you can see"],
+                ...[...codes].sort((a, b) => rank(a) - rank(b)).map(c => [c, codeName(c), pcDesc(c)])];
+  grp.innerHTML = opts.map(([c, text, desc]) => {
+    const id = `dt-pcf-${c === ANY_CODE ? "any" : c || "blank"}`;
     return `<input type="radio" class="btn-check" name="dt-pcf" id="${esc(id)}" value="${esc(c)}" autocomplete="off" ${prefs.pcFilter === c ? "checked" : ""}>
-      <label class="btn btn-outline-primary" for="${esc(id)}" title="${esc(pcDesc(c))}">${esc(codeName(c))}</label>`;
+      <label class="btn btn-outline-primary" for="${esc(id)}" title="${esc(desc)}">${esc(text)}</label>`;
   }).join("");
   // Cancel in the unsaved-changes prompt re-renders, putting the old code back
   grp.querySelectorAll('input[name="dt-pcf"]').forEach(r => r.onchange = () =>
-    guard(() => { prefs.pcFilter = r.value; savePrefs(); reload(); }, renderFilters));
+    guard(() => {
+      prefs.pcFilter = r.value;
+      // a mixed list is unreadable without the code, so show that column the
+      // first time "any" is picked; the Columns dialog can drop it again
+      if (anyCode() && !prefs.columns.includes("process_code")) prefs.columns = ["process_code", ...prefs.columns];
+      savePrefs();
+      reload();
+    }, renderFilters));
   // save status: only for the save list (only doc_admin sees save documents)
   const showSave = showCodes && prefs.pcFilter === "save";
   $("dt-ss-row").classList.toggle("d-none", !showSave);
@@ -303,7 +318,7 @@ function matchesFilter(d) {
   // does a changed row still belong in this list? (prefix never changes)
   const code = d.process_code || "";
   if (!state.codes.includes(code)) return false;
-  if (prefs.pcFilter !== null && code !== prefs.pcFilter) return false;
+  if (prefs.pcFilter !== null && !anyCode() && code !== prefs.pcFilter) return false;
   if (!state.seesAnomalies && d.anomaly) return false;
   if (prefs.anomalyOnly && state.seesAnomalies && !d.anomaly) return false;
   if (prefs.pcFilter === "save" && prefs.saveFilter !== null && prefs.saveFilter !== undefined
@@ -422,7 +437,7 @@ function renderGrid() {
 }
 function emptyText() {
   const where = normPrefix() ? ` under <code>${esc(normPrefix())}</code>` : "";
-  let code = prefs.pcFilter !== null ? ` with process code <code>${esc(codeName(prefs.pcFilter))}</code>` : "";
+  let code = prefs.pcFilter !== null && !anyCode() ? ` with process code <code>${esc(codeName(prefs.pcFilter))}</code>` : "";
   if (prefs.pcFilter === "save" && prefs.saveFilter !== null && prefs.saveFilter !== undefined)
     code += ` and save status <code>${esc(codeName(prefs.saveFilter))}</code>`;
   if (prefs.docTypeFilter) code += ` and doc type <code>${esc(prefs.docTypeFilter)}</code>`;
