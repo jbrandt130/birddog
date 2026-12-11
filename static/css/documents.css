@@ -65,7 +65,10 @@ body.dt-resizing, body.dt-resizing * { cursor: col-resize !important; user-selec
 #nav-documents .dt-curated-title { font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
   color: var(--bs-primary-text-emphasis); padding-left: 10px; }
 #nav-documents .dt-ro-k { display: block; font-size: .72rem; font-weight: 700; color: var(--bs-secondary-color); text-transform: uppercase; letter-spacing: .05em; }
-#nav-documents .dt-ro-comments { white-space: pre-wrap; }
+/* comments: curated in the editor, so the box needs room without swallowing it */
+#nav-documents .dt-comments { font-size: .82rem; min-height: 4.5rem; resize: vertical; }
+/* the Apply changes dialog shows comments as they are, line breaks and all */
+#dt-apply-modal .dt-diff { white-space: pre-wrap; }
 /* toolbar actions: at most five, sized to their labels so they fit one row */
 #nav-documents .dt-tb-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 2.6rem; }
 /* editing row: a footer, so Apply/Revert sit under the Curated information box

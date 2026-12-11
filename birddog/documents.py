@@ -19,9 +19,13 @@ are doc_admin's alone; plan_update() checks that explicitly as well. The
 server still checks that each document a request touches is one the user
 can see.
 
-Comments always append: request text is added on a new line after the
-document's current comments, never replacing them. The client prefills a
-stamp (see comment_stamp()) that the user may edit before submitting.
+Comments: an action's comment always appends, on a new line after the
+document's current comments. The client prefills a stamp (see
+comment_stamp()) that the user may edit before submitting. The comments
+field itself is also curated directly (user, 2026-12-10, issue #180), so a
+curator can correct or clear it; a request may carry both, in which case the
+appended text goes after the edited body. The client shows the old and new
+text side by side before saving, since an edit can drop someone else's note.
 """
 
 import hashlib
@@ -102,9 +106,10 @@ ANOMALY_PRIVILEGES = ("doc_escalate", "doc_admin")
 ANOMALY_ACTIONS = ("anomaly", "clear_anomaly")
 ACTIONS = ("check", "review", "escalate", "postpone") + END_CODES + SCHEDULE_ACTIONS + ANOMALY_ACTIONS
 
-# fields a user edits directly (process_code, anomaly and comments change
-# only through actions and appended comment text)
-CURATED_FIELDS = ("filename", "language", "doc_type", "doc_structure", "doc_scope", "index_process_type")
+# fields a user edits directly (process_code and anomaly change only through
+# actions)
+CURATED_FIELDS = ("filename", "language", "doc_type", "doc_structure", "doc_scope",
+                  "index_process_type", "comments")
 # curated only while a "save" document waits to be scheduled (user, 2026-11-28)
 PENDING_SAVE_FIELDS = ("index_process_type",)
 MULTI_FIELDS = ("language", "doc_type", "doc_structure", "doc_scope")
@@ -363,7 +368,10 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
     if comment is not None and not isinstance(comment, str):
         raise DocumentError("comment must be text")
     if comment and comment.strip():
-        fields["comments"] = append_comment(doc.get("comments"), comment)
+        # a curated edit to comments in the same request is the base to append
+        # to, so the stamp lands after the edited text rather than dropping it
+        base = fields["comments"] if "comments" in fields else doc.get("comments")
+        fields["comments"] = append_comment(base, comment)
     return fields
 
 # ---------------------------------------------------------------------------

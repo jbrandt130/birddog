@@ -249,6 +249,28 @@ class PlanUpdateTest(unittest.TestCase):
         self.assertEqual(plan_update(doc("check"), CHECK, curated={"language": None}), {"language": []})
         self.assertEqual(plan_update(doc("check"), CHECK), {})
 
+    def test_curated_comments_replace(self):
+        # the comments field is curated directly: a curator can correct or clear it
+        self.assertEqual(plan_update(doc("check", comments="old"), CHECK,
+                                     curated={"comments": "corrected"}),
+                         {"comments": "corrected"})
+        self.assertEqual(plan_update(doc("check", comments="old"), CHECK,
+                                     curated={"comments": ""}),
+                         {"comments": ""})
+        # no edit at all leaves comments alone
+        self.assertEqual(plan_update(doc("check", comments="old"), CHECK), {})
+
+    def test_action_comment_appends_to_curated_edit(self):
+        # one request carrying both: the stamp goes after the edited body, so
+        # neither the edit nor the stamp is lost
+        self.assertEqual(plan_update(doc("check", comments="old"), CHECK, action="review",
+                                     curated={"comments": "kept"}, comment="stamp"),
+                         {"process_code": "review", "comments": "kept\nstamp"})
+        # an edit that clears the comments still takes the stamp
+        self.assertEqual(plan_update(doc("check", comments="old"), CHECK,
+                                     curated={"comments": ""}, comment="stamp"),
+                         {"comments": "stamp"})
+
     def test_refusals(self):
         cases = [
             (doc("review"), CHECK, {}, DocumentAccessError),                       # not visible
@@ -259,7 +281,6 @@ class PlanUpdateTest(unittest.TestCase):
             (doc("check"), CHECK, {"action": "clear_anomaly"}, DocumentError),     # not flagged
             (doc("check"), CHECK, {"action": "duplicate"}, DocumentError),         # not an action
             (doc("check"), CHECK, {"curated": {"process_code": "save"}}, DocumentError),
-            (doc("check"), CHECK, {"curated": {"comments": "x"}}, DocumentError),  # append only
             (doc("check"), CHECK, {"curated": {"doc_type": "Vitals"}}, DocumentError),
             (doc("check"), CHECK, {"curated": {"filename": 5}}, DocumentError),
             (doc("check"), CHECK, {"curated": ["filename"]}, DocumentError),

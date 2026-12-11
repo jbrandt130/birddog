@@ -33,7 +33,7 @@ Your columns, sort, filters and page size are remembered for your account.
 
 ## Editing a document
 
-Click a row to open it in the editor on the right. The top of the editor shows the page description, years, page count, size, inferred locations, existing comments, and links back to the wiki page in Browse Wiki.
+Click a row to open it in the editor on the right. The top of the editor shows the page description, years, page count, size, inferred locations, and links back to the wiki page in Browse Wiki.
 
 ![Document editor](images/documents_editor.png) <!-- TODO -->
 
@@ -43,8 +43,11 @@ Under **Curated information**, set:
 
 - **Doc type**, **Structure**, **Scope**, **Language** -- click pills to turn values on or off; several can be on.
 - **File name** -- the name the file will have when saved.
+- **Comments** -- the team's notes on the document. You can correct, add to or clear what is there.
 
-Click **Apply changes** to save, or **Revert changes** to undo your unsaved edits. The arrows at the right move to the previous or next document. If you try to leave a document with unsaved changes, Birddog asks before discarding them.
+**Apply changes** and **Revert changes** are at the bottom of the editor, just under the box they act on. Apply shows you every change, old value next to new, before it saves; Revert drops your unsaved edits. The arrows beside them move to the previous or next document. If you try to leave a document with unsaved changes, Birddog asks before discarding them.
+
+Comments are shared, and the last change wins: editing them replaces what was there for everyone. The Apply changes dialog shows the old text beside the new one, so check it before saving if someone else may have added a note.
 
 ### Editing several at once
 
@@ -74,7 +77,7 @@ What the codes mean:
 - **defer** -- set aside indefinitely
 - **save** -- to be saved to the server
 
-Every action opens a confirmation dialog with a suggested comment, such as your name, date and the code change. Edit it or clear it. Comments are always **added** to the document's existing comments; they never replace them. Any unsaved curated edits are saved along with the action.
+Every action opens a confirmation dialog with a suggested comment, such as your name, date and the code change. Edit it or clear it. A comment from an action is always **added** on a new line after the document's existing comments; to change or remove what is already there, edit the **Comments** box in the editor instead. Any unsaved curated edits are saved along with the action.
 
 Choosing **Save** also asks how the document is to be indexed: **Indexed Externally** (default), **Indexed Internally** or **Not Indexed**.
 

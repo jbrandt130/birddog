@@ -3,7 +3,8 @@
 // POST /documents (edits + actions), GET/POST /documents/preferences.
 // Workflow rules live in birddog/documents.py; the server sends each row's
 // allowed actions and the user's visible process codes, and re-checks every
-// change. Comments only ever append.
+// change. An action's comment appends a stamped line; the comments field
+// itself is curated like any other (issue #180).
 
 (function () {
 "use strict";
@@ -16,7 +17,7 @@ const DOC_SCOPES = ["Individual", "Group"];
 const LANGUAGES = ["Czech", "English", "French", "German", "Hebrew", "Hungarian", "Latin", "Polish", "Romanian",
                    "Russian", "Slovak", "Yiddish", "Ukrainian"];
 const MULTI = {doc_type: DOC_TYPES, doc_structure: DOC_STRUCTURES, doc_scope: DOC_SCOPES, language: LANGUAGES};
-const CURATED = ["doc_type", "doc_structure", "doc_scope", "language", "filename", "index_process_type"];
+const CURATED = ["doc_type", "doc_structure", "doc_scope", "language", "filename", "index_process_type", "comments"];
 
 const PROCESS_CODES = {
   new:       {stage: "entry", d: "Entry level: newly imported; awaiting initial review"},
@@ -456,7 +457,7 @@ function pillsHtml(field, values, current) {
 function fld(field, label, body, hint = "") {
   return `<div class="dt-fld d-flex flex-column gap-1" data-fld="${field}"><div class="small fw-semibold">${label}</div>${body}${hint ? `<div class="form-text mt-0">${hint}</div>` : ""}</div>`;
 }
-const fieldTitle = f => ({doc_type: "Doc type", doc_structure: "Structure", doc_scope: "Scope", language: "Language", filename: "File name", index_process_type: "Indexing"})[f] || f;
+const fieldTitle = f => ({doc_type: "Doc type", doc_structure: "Structure", doc_scope: "Scope", language: "Language", filename: "File name", index_process_type: "Indexing", comments: "Comments"})[f] || f;
 // indexing is curated only while a save is pending (the server enforces it too)
 const indexingEditable = d => eff(d, "process_code") === "save" && d.save_status === "pending";
 // an empty indexing type reads "(blank)" everywhere
@@ -537,7 +538,7 @@ function applyChanges() {
     return fields.map((f, i) => `<tr>
       ${i === 0 ? `<td class="dt-mono" rowspan="${fields.length}">${docNameHtml(d)}</td>` : ""}
       <td>${esc(fieldTitle(f))}</td>
-      <td><span class="text-body-secondary text-decoration-line-through">${esc(show(f, d[f]))}</span> &rarr; ${esc(show(f, p[f]))}</td></tr>`).join("");
+      <td class="${f === "comments" ? "dt-diff" : ""}"><span class="text-body-secondary text-decoration-line-through">${esc(show(f, d[f]))}</span> &rarr; ${esc(show(f, p[f]))}</td></tr>`).join("");
   }).join("");
   $("dt-apply-title").textContent = `Apply changes to ${withEdits.length} document${withEdits.length === 1 ? "" : "s"}?`;
   $("dt-apply-error").classList.add("d-none");
@@ -665,7 +666,6 @@ function renderEditor() {
         <div class="text-body-secondary">${esc(d.page_native_description)}</div>
         <div class="d-flex gap-3 flex-wrap text-body-secondary">${d.years ? `<span>${esc(d.years)}</span>` : ""}${d.page_count ? `<span>${d.page_count} pages</span>` : ""}<span>${fmtBytes(d.byte_size)}</span></div>
         ${detailHtml(d)}
-        ${d.comments ? `<div class="border-top pt-2 dt-ro-comments"><span class="dt-ro-k">Comments</span>${esc(d.comments)}</div>` : ""}
       </div>
       <div class="dt-curated"><div class="dt-curated-title">Curated information</div>
         ${fld("doc_type", "Doc type", pillsHtml("doc_type", DOC_TYPES, eff(d, "doc_type")))}
@@ -674,6 +674,7 @@ function renderEditor() {
         ${fld("language", "Language", pillsHtml("language", LANGUAGES, eff(d, "language")))}
         ${fld("filename", "File name", `<input class="form-control form-control-sm dt-mono" id="dt-ed-filename" value="${esc(eff(d, "filename"))}">`)}
         ${indexingEditable(d) ? fld("index_process_type", "Indexing", indexingSelect("dt-ed-index", eff(d, "index_process_type")), "Can be changed until the save is scheduled.") : ""}
+        ${fld("comments", "Comments", `<textarea class="form-control form-control-sm dt-comments" id="dt-ed-comments" rows="4" placeholder="No comments yet">${esc(eff(d, "comments") || "")}</textarea>`, "The team's notes on this document. Actions add a stamped line here; you can edit or clear what is already there.")}
       </div>
       ${eff(d, "anomaly") ? `<div class="alert alert-warning py-2 mb-0 small"><i class="bi bi-exclamation-triangle-fill"></i> <strong>Anomaly:</strong> ${esc(eff(d, "anomaly_comment")) || "(no comment)"}</div>` : ""}
     </div>`;
@@ -692,6 +693,7 @@ function renderEditor() {
     after();
   });
   $("dt-ed-filename").oninput = e => { setField(d, "filename", e.target.value); after(); };
+  $("dt-ed-comments").oninput = e => { setField(d, "comments", e.target.value); after(); };
   const ix = $("dt-ed-index");
   if (ix) ix.onchange = () => { setField(d, "index_process_type", indexValue(ix.value)); after(); };
   ed.querySelectorAll(".dt-open-page").forEach(a => a.onclick = e => {
@@ -854,9 +856,12 @@ function openAction(docs, act) {
       + (from.includes("save") ? ` Nothing has been saved yet, so the save status and indexing choice are cleared.` : "");
   // pending curated edits are saved with the action
   if (state.batch && docs.length > 1) applyBatch(docs);
+  // comments can run long: this list only says what changes, the Apply
+  // changes dialog is where the whole old and new text is compared
+  const clip = t => { t = String(t ?? "").replace(/\s+/g, " ").trim(); return t.length > 70 ? t.slice(0, 70) + "..." : (t || "(empty)"); };
   const curated = docs.flatMap(d => {
     const p = state.pending.get(d.id) || {};
-    return CURATED.filter(f => f in p).map(f => `${one ? "" : esc(docName(d)) + " "}${fieldTitle(f)}: ${esc(f === "index_process_type" ? indexText(p[f]) : Array.isArray(p[f]) ? (p[f].join(", ") || "(none)") : p[f])}`);
+    return CURATED.filter(f => f in p).map(f => `${one ? "" : esc(docName(d)) + " "}${fieldTitle(f)}: ${esc(f === "index_process_type" ? indexText(p[f]) : f === "comments" ? clip(p[f]) : Array.isArray(p[f]) ? (p[f].join(", ") || "(none)") : p[f])}`);
   });
   $("dt-action-changes").innerHTML = curated.length ? `<li class="list-unstyled">Curated changes saved with it:</li>` + curated.map(c => `<li>${c}</li>`).join("") : "";
   $("dt-action-changes").hidden = !curated.length;
