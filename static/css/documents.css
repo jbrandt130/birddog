@@ -68,6 +68,9 @@ body.dt-resizing, body.dt-resizing * { cursor: col-resize !important; user-selec
 #nav-documents .dt-ro-comments { white-space: pre-wrap; }
 /* toolbar actions: at most five, sized to their labels so they fit one row */
 #nav-documents .dt-tb-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 2.6rem; }
+/* editing row: a footer, so Apply/Revert sit under the Curated information box
+   they act on (#178) and stay in view while the body scrolls */
+#nav-documents .dt-tb-edit { flex: 0 0 auto; padding: .5rem .75rem; }
 #nav-documents .dt-tb-actions .btn,
 #nav-documents .dt-tb-edit .btn { flex: 0 0 auto; white-space: nowrap; --bs-btn-padding-x: .45rem; --bs-btn-font-size: .8rem; }
 /* the editor's own content, below the toolbar; its card-body scrolls */
