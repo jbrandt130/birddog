@@ -69,7 +69,20 @@ body.dt-resizing, body.dt-resizing * { cursor: col-resize !important; user-selec
 #nav-documents .dt-comments { font-size: .82rem; min-height: 4.5rem; resize: vertical; }
 /* the Apply changes dialog shows comments as they are, line breaks and all */
 #dt-apply-modal .dt-diff { white-space: pre-wrap; }
-/* toolbar actions: at most five, sized to their labels so they fit one row */
+/* a stage that does not apply to the selected document: shown, so the
+   workflow stays visible, but faded and inert. Not Bootstrap's .disabled or
+   the disabled attribute: both drop pointer events, and the title is the
+   whole point, since it says when the stage does apply (#177). */
+#nav-documents .dt-tb-actions .btn.dt-off {
+  opacity: .45; cursor: default; box-shadow: none;
+  --bs-btn-hover-color: var(--bs-btn-color);
+  --bs-btn-hover-bg: transparent;
+  --bs-btn-hover-border-color: var(--bs-btn-border-color);
+  --bs-btn-active-color: var(--bs-btn-color);
+  --bs-btn-active-bg: transparent;
+  --bs-btn-active-border-color: var(--bs-btn-border-color);
+}
+/* toolbar actions: they wrap, so the whole chain fits however wide the panel */
 #nav-documents .dt-tb-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 2.6rem; }
 /* editing row: a footer, so Apply/Revert sit under the Curated information box
    they act on (#178) and stay in view while the body scrolls */

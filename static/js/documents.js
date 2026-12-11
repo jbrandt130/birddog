@@ -83,6 +83,7 @@ const state = {
   started: false,
   codes: [],              // process codes this user can see ("" = blank)
   seesAnomalies: false,
+  stageActions: [],       // stages this privilege can ever reach (server-sent)
   rows: [],               // current page
   total: null,
   cursors: [null],        // cursors[i] fetches page i
@@ -209,6 +210,7 @@ async function loadPage(page, {withTotal = false, focus = "keep"} = {}) {
     showError("");
     state.codes = data.process_codes || [];
     state.seesAnomalies = !!data.sees_anomalies;
+    state.stageActions = data.stage_actions || [];
     if (prefs.pcFilter === null && state.codes.length > 1) {
       // first visit: the filter shows one process code at a time
       prefs.pcFilter = state.codes[0];
@@ -489,6 +491,20 @@ const TOOLBAR_ACTIONS = [
   {act: "schedule", label: `<i class="bi bi-cloud-upload"></i> Schedule for save`, cls: "btn-outline-success", title: "Let the uploader save it to the server"},
   {act: "unschedule", label: "Unschedule", cls: "btn-outline-secondary", title: "Back to pending, before the uploader takes it"},
 ];
+// The workflow stages, always on show so the chain stays visible from any
+// document; a stage that does not apply is greyed with a note saying when it
+// does (#177). Schedule/Unschedule stay contextual: they belong to the save
+// queue rather than to the stage chain, and only doc_admin ever sees them.
+const STAGE_ORDER = ["check", "review", "escalate", "reject", "defer", "postpone", "save"];
+const QUEUE_ACTIONS = ["schedule", "unschedule"];
+// why a greyed stage is out of reach. The server decides what applies (see
+// documents.CODE_ACTIONS); these strings only explain it.
+const WHEN_AVAILABLE = {
+  check:    "Available for a new document, or to send one back from reject, defer, postpone or save",
+  review:   "Available once the document is at check",
+  escalate: "Available once the document is at review",
+};
+
 // documents the buttons act on: the ticked rows, else the focused one
 function targets() {
   if (state.selected.size) return [...state.selected].map(docById).filter(Boolean);
@@ -502,15 +518,33 @@ function renderToolbar() {
   const docs = targets(), n = docs.length;
   const allow = (act, from) => n > 0 && docs.every(d => (d.actions || []).includes(act)
     && (!from || from.includes(eff(d, "process_code") || "")));
-  const btn = (act, cls, label, title) =>
-    `<button type="button" class="btn btn-sm ${cls}" data-act="${act}" title="${esc(title)}">${label}</button>`;
+  // off = greyed: shown, explained, but not clickable (the handler checks too)
+  const btn = (act, cls, label, title, off) =>
+    `<button type="button" class="btn btn-sm ${cls}${off ? " dt-off" : ""}" data-act="${act}"
+      ${off ? 'aria-disabled="true"' : ""} title="${esc(title)}">${label}</button>`;
+  // one button per stage: the wording that fits where the document is now
+  // ("Back to check" on a rejected one), else the plain forward wording
+  const variant = act => {
+    const all = TOOLBAR_ACTIONS.filter(a => a.act === act);
+    return all.find(a => allow(a.act, a.from)) || all[0];
+  };
+  // why a stage is greyed. With nothing selected the row is replaced by a
+  // message anyway, so there is no document to name.
+  const why = act => n !== 1 ? (n ? "Not available for every document you have ticked" : "")
+    : WHEN_AVAILABLE[act] || `Not available while this document is at ${codeName(eff(docs[0], "process_code"))}`;
+  const stages = STAGE_ORDER.filter(act => state.stageActions.includes(act)).map(act => {
+    const a = variant(act), on = allow(a.act, a.from);
+    return btn(a.act, a.cls, a.label, on ? (a.title || (PROCESS_CODES[act] || {}).d || "") : why(act), !on);
+  }).join("");
+  // the save queue's own moves, still only when they apply
+  const queue = TOOLBAR_ACTIONS.filter(a => QUEUE_ACTIONS.includes(a.act) && allow(a.act, a.from))
+    .map(a => btn(a.act, a.cls, a.label, a.title, false)).join("");
   const allFlagged = n > 0 && docs.every(d => eff(d, "anomaly"));
   $("dt-tb-actions").innerHTML = !n ? `<span class="small text-body-secondary">No document selected</span>`
-    : TOOLBAR_ACTIONS.filter(a => allow(a.act, a.from))
-        .map(a => btn(a.act, a.cls, a.label, a.title || (PROCESS_CODES[a.act] || {}).d || "")).join("")
+    : stages + queue
       + (allFlagged
-        ? btn("clear_anomaly", "btn-outline-danger", `<i class="bi bi-exclamation-triangle"></i> Clear anomaly`, "Clear the anomaly flag and anomaly comment")
-        : btn("anomaly", "btn-outline-danger", `<i class="bi bi-exclamation-triangle"></i> Flag anomaly`, "Flag as an anomaly and say why"));
+        ? btn("clear_anomaly", "btn-outline-danger", `<i class="bi bi-exclamation-triangle"></i> Clear anomaly`, "Clear the anomaly flag and anomaly comment", false)
+        : btn("anomaly", "btn-outline-danger", `<i class="bi bi-exclamation-triangle"></i> Flag anomaly`, "Flag as an anomaly and say why", false));
   const single = state.selected.size <= 1 && n === 1;
   const idx = single ? state.rows.findIndex(x => x.id === docs[0].id) : -1;
   const changes = dirty();
@@ -518,7 +552,10 @@ function renderToolbar() {
   $("dt-tb-revert").disabled = !changes;
   $("dt-tb-prev").disabled = !(single && (idx > 0 || (idx === 0 && state.page > 0)));
   $("dt-tb-next").disabled = !(single && idx >= 0 && (idx < state.rows.length - 1 || state.nextCursor));
-  $("dt-tb-actions").querySelectorAll("[data-act]").forEach(b => b.onclick = () => openAction(targets(), b.dataset.act));
+  $("dt-tb-actions").querySelectorAll("[data-act]").forEach(b => b.onclick = () => {
+    if (b.classList.contains("dt-off")) return;
+    openAction(targets(), b.dataset.act);
+  });
 }
 
 // Apply changes: show what will be saved, then save on confirm

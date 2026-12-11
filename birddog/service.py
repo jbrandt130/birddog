@@ -886,6 +886,7 @@ def list_documents(user):
             doc_type=args.get('doc_type') or None),      # absent: any doc type
         'process_codes': documents.visible_codes(privileges),
         'sees_anomalies': documents.sees_anomalies(privileges),
+        'stage_actions': documents.reachable_actions(privileges),
     })
 
 # Documents tab settings (columns, widths, sort, last filter): one JSON object

@@ -16,6 +16,7 @@ from birddog.documents import (
     label_prefix_filter,
     list_filter,
     plan_update,
+    reachable_actions,
     sees_anomalies,
     sort_spec,
     visible_codes,
@@ -53,6 +54,22 @@ class VisibilityTest(unittest.TestCase):
         self.assertFalse(can_curate(["site_admin"]))
         self.assertFalse(can_curate([]))
         self.assertFalse(can_curate(None))
+
+    def test_reachable_actions(self):
+        # the toolbar greys a stage that does not apply to the document in
+        # hand, but leaves out one the privilege can never reach at all
+        self.assertEqual(reachable_actions(CHECK), ["review", "postpone", "reject", "defer", "save"])
+        # a checker never has a "review" document, so no Escalate button; and
+        # never a new/rejected one, so no Check button
+        self.assertNotIn("escalate", reachable_actions(CHECK))
+        self.assertNotIn("check", reachable_actions(CHECK))
+        self.assertIn("escalate", reachable_actions(REVIEW))
+        # doc_admin sees every code, so every stage plus the save queue
+        for action in ("check", "review", "escalate", "schedule", "unschedule"):
+            self.assertIn(action, reachable_actions(ADMIN))
+        # privileges combine
+        self.assertEqual(reachable_actions(CHECK + ESCALATE), reachable_actions(ESCALATE))
+        self.assertEqual(reachable_actions([]), [])
 
     def test_anomalies(self):
         self.assertFalse(sees_anomalies(CHECK + REVIEW))

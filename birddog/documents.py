@@ -175,6 +175,24 @@ def visible_codes(privileges):
 def sees_anomalies(privileges):
     return any(p in ANOMALY_PRIVILEGES for p in _doc_privileges(privileges))
 
+def reachable_actions(privileges):
+    """
+    Actions the user could ever be offered, given the codes they can see.
+
+    The toolbar shows a button for each of these, greyed when it does not
+    apply to the document in hand, and leaves out the rest: a checker never
+    has a "review" document selected, so Escalate would be greyed forever and
+    only adds noise. Derived from CODE_ACTIONS so the rules stay in one place.
+    """
+    acts = set()
+    for code in visible_codes(privileges):
+        acts.update(CODE_ACTIONS.get(code, ()))
+        if code == "save":
+            # a save document's moves come from its save_status instead
+            for status_actions in SAVE_STATUS_ACTIONS.values():
+                acts.update(status_actions)
+    return [a for a in ACTIONS if a in acts]
+
 # ---------------------------------------------------------------------------
 # Listing: filters and sort
 # ---------------------------------------------------------------------------

@@ -55,7 +55,11 @@ Tick the checkboxes of several rows to edit them together. Changes you make in t
 
 ## Moving a document through the workflow
 
-The toolbar above the editor shows only the actions that apply to the selected documents.
+The toolbar above the editor shows the whole workflow. An action that does not apply to the selected documents is greyed out rather than hidden; hover it to see when it does apply. **Review**, for example, is greyed until the document reaches *check*, and **Escalate** until it reaches *review*.
+
+Stages your privilege can never reach are left out altogether. A checker only ever sees documents at *check*, so **Escalate**, which applies to documents at *review*, is not shown at all.
+
+When several documents are ticked, an action is active only if it applies to every one of them.
 
 ![Workflow](images/documents_workflow.png) <!-- TODO: diagram -->
 
