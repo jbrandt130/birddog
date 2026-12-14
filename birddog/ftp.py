@@ -123,6 +123,7 @@ _FTP_STALE_AFTER        = 30      # seconds; a connection older than this at the
                                   # start of a heartbeat is assumed dropped
 
 _REQUIRED_CONFIG_KEYS   = ("host", "user", "password", "port")
+_ENV_CONFIG_KEYS        = ("user", "password")   # values name env vars
 
 
 # ---------------------------------------------------------------------------
@@ -130,11 +131,13 @@ _REQUIRED_CONFIG_KEYS   = ("host", "user", "password", "port")
 
 def _load_ftp_config(path=_FTP_CONFIG_PATH):
     """
-    Load resources/ftp_config.json and resolve the password.
+    Load resources/ftp_config.json and resolve the credentials.
 
-    The "password" value names an environment variable that holds the actual
-    password, so the secret never lands in a checked-in file. "heartbeat_interval"
-    and "scan_batch" are optional and fall back to module defaults.
+    The "user" and "password" values name environment variables that hold the
+    actual credentials (SFTP_USER / SFTP_PASSWORD), so the secret never lands in
+    a checked-in file and a credential rotation that also changes the account is
+    a change of environment, not of code. "heartbeat_interval" and "scan_batch"
+    are optional and fall back to module defaults.
     """
     with open(path, encoding="utf8") as f:
         cfg = json.load(f)
@@ -143,15 +146,16 @@ def _load_ftp_config(path=_FTP_CONFIG_PATH):
         if key not in cfg:
             raise ConfigError(f"ftp_config: missing required key {key!r}")
 
-    pw_var = cfg["password"]
-    password = os.environ.get(pw_var)
-    if not password:
-        raise ConfigError(
-            f"ftp_config: password env var {pw_var!r} is not set"
-        )
-
     cfg = dict(cfg)
-    cfg["password"] = password
+    for key in _ENV_CONFIG_KEYS:
+        var = cfg[key]
+        value = os.environ.get(var)
+        if not value:
+            raise ConfigError(
+                f"ftp_config: {key} env var {var!r} is not set"
+            )
+        cfg[key] = value
+
     cfg.setdefault("heartbeat_interval", _FTP_DEFAULT_INTERVAL)
     cfg.setdefault("scan_batch", _FTP_DEFAULT_SCAN_BATCH)
     return cfg

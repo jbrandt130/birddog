@@ -265,30 +265,45 @@ class TestConfig(unittest.TestCase):
         return path
 
     def test_missing_key(self):
-        path = self._write_cfg({"host": "h", "user": "u", "password": "X"})
+        path = self._write_cfg({"host": "h", "user": "FTP_TEST_USER", "password": "X"})
         with self.assertRaises(ConfigError):
             _load_ftp_config(path)
 
-    def test_missing_env_var(self):
-        path = self._write_cfg({"host": "h", "user": "u", "password": "NOPE_NOT_SET", "port": 22})
+    def test_missing_password_env_var(self):
+        path = self._write_cfg({
+            "host": "h", "user": "FTP_TEST_USER", "password": "NOPE_NOT_SET", "port": 22,
+        })
         os.environ.pop("NOPE_NOT_SET", None)
-        with self.assertRaises(ConfigError):
-            _load_ftp_config(path)
+        with patch.dict(os.environ, {"FTP_TEST_USER": "acct"}):
+            with self.assertRaises(ConfigError):
+                _load_ftp_config(path)
 
-    def test_resolves_password_and_defaults(self):
-        path = self._write_cfg({"host": "h", "user": "u", "password": "FTP_TEST_PW", "port": 22})
+    def test_missing_user_env_var(self):
+        path = self._write_cfg({
+            "host": "h", "user": "NOPE_NOT_SET", "password": "FTP_TEST_PW", "port": 22,
+        })
+        os.environ.pop("NOPE_NOT_SET", None)
         with patch.dict(os.environ, {"FTP_TEST_PW": "sekret"}):
+            with self.assertRaises(ConfigError):
+                _load_ftp_config(path)
+
+    def test_resolves_credentials_and_defaults(self):
+        path = self._write_cfg({
+            "host": "h", "user": "FTP_TEST_USER", "password": "FTP_TEST_PW", "port": 22,
+        })
+        with patch.dict(os.environ, {"FTP_TEST_USER": "acct", "FTP_TEST_PW": "sekret"}):
             cfg = _load_ftp_config(path)
+        self.assertEqual(cfg["user"], "acct")
         self.assertEqual(cfg["password"], "sekret")
         self.assertEqual(cfg["heartbeat_interval"], ftp._FTP_DEFAULT_INTERVAL)
         self.assertEqual(cfg["scan_batch"], ftp._FTP_DEFAULT_SCAN_BATCH)
 
     def test_config_overrides(self):
         path = self._write_cfg({
-            "host": "h", "user": "u", "password": "FTP_TEST_PW", "port": 22,
+            "host": "h", "user": "FTP_TEST_USER", "password": "FTP_TEST_PW", "port": 22,
             "heartbeat_interval": 15, "scan_batch": 7,
         })
-        with patch.dict(os.environ, {"FTP_TEST_PW": "s"}):
+        with patch.dict(os.environ, {"FTP_TEST_USER": "acct", "FTP_TEST_PW": "s"}):
             cfg = _load_ftp_config(path)
         self.assertEqual(cfg["heartbeat_interval"], 15)
         self.assertEqual(cfg["scan_batch"], 7)

@@ -2,10 +2,11 @@
 """
 Create a directory on the SFTP site.
 
-Connects with the credentials in resources/ftp_config.json (the password comes
-from the environment variable that file names - SFTP_PASSWORD), then creates
-PATH, which is interpreted relative to the FTP root, so "URD_Database_Test"
-and "/URD_Database_Test" both name a top-level directory.
+Connects with the credentials in resources/ftp_config.json (the account and the
+password come from the environment variables that file names - SFTP_USER and
+SFTP_PASSWORD), then creates PATH, which is interpreted relative to the FTP
+root, so "URD_Database_Test" and "/URD_Database_Test" both name a top-level
+directory.
 
 Nothing is removed or overwritten: a path that already exists is reported and
 left alone (an existing non-directory is an error). With --parents, missing
@@ -17,8 +18,8 @@ writes to it. The inventory table picks the new directory up on the next sweep
 of the root.
 
 Usage (from the repo root):
-    SFTP_PASSWORD=... venv/bin/python utility/ftp_mkdir.py URD_Database_Test
-    SFTP_PASSWORD=... venv/bin/python utility/ftp_mkdir.py --parents /A/B/C
+    venv/bin/python utility/ftp_mkdir.py URD_Database_Test
+    venv/bin/python utility/ftp_mkdir.py --parents /A/B/C
 """
 
 import argparse
