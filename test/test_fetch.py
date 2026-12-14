@@ -589,6 +589,53 @@ class TestAdaptiveThrottle(unittest.TestCase):
         # Wikimedia's concurrency cap is the vendor's: no extra slots
         self.assertEqual(reqmod.THROTTLE._get_profile("wikimedia:api").interactive_in_flight, 0)
 
+    def test_boost_target_rps_expires(self):
+        profile = reqmod.HostProfile(
+            initial_rps=1.0, min_rps=0.1, max_rps=1.0, bucket_capacity=1.0,
+            ai_step=0.0, increase_every_s=1.0, md_429=0.5, md_transient=0.9,
+            transient_cooldown_s=(0.0, 0.0),
+            target_rps=1.0, target_capacity=10.0,
+            boost_target_rps=4.0, boost_until=1000.0,
+        )
+        self.assertEqual(profile.target_rps_at(999.0), 4.0)
+        self.assertEqual(profile.target_rps_at(1000.0), 1.0)
+        # no target_rps: no budget, boost or not
+        self.assertIsNone(reqmod.HostProfile(
+            initial_rps=1.0, min_rps=0.1, max_rps=1.0, bucket_capacity=1.0,
+            ai_step=0.0, increase_every_s=1.0, md_429=0.5, md_transient=0.9,
+            transient_cooldown_s=(0.0, 0.0),
+            boost_target_rps=4.0, boost_until=1000.0,
+        ).target_rps_at(0.0))
+
+    def test_budget_refills_at_boost_rate_until_expiry(self):
+        hk = "example.com:api"
+        profile = reqmod.HostProfile(
+            initial_rps=1000.0, min_rps=0.1, max_rps=1000.0, bucket_capacity=1000.0,
+            ai_step=0.0, increase_every_s=999999.0, md_429=0.5, md_transient=0.9,
+            transient_cooldown_s=(0.0, 0.0),
+            target_rps=1.0, target_capacity=100.0,
+            boost_target_rps=4.0, boost_until=1000.0,
+        )
+        th = reqmod.AdaptiveThrottle(
+            profiles={hk: profile}, default_profile=profile,
+            resolver=reqmod.HostKeyResolver(), logger=self.logger, sleep_jitter=0.0,
+        )
+        st = th._get_state(hk)
+        st.budget_tokens, st.budget_last_ts = 0.0, self.t
+        with patch("birddog.fetch.time.time", return_value=999.0):
+            self.t += 2.0
+            th._refill_budget(st, self.t)
+        self.assertAlmostEqual(st.budget_tokens, 8.0)
+        with patch("birddog.fetch.time.time", return_value=1001.0):
+            self.t += 2.0
+            th._refill_budget(st, self.t)
+        self.assertAlmostEqual(st.budget_tokens, 10.0)
+
+    def test_nocodb_cloud_boost_reverts_to_100_per_minute(self):
+        prof = reqmod.THROTTLE._get_profile("nocodb.cloud:api")
+        self.assertAlmostEqual(prof.target_rps, 100.0 / 60.0)
+        self.assertAlmostEqual(prof.target_rps_at(prof.boost_until or 0.0), 100.0 / 60.0)
+
     def test_budget_bucket_disabled_when_target_rps_unset(self):
         hk = "example.com:api"
         st = self.th._get_state(hk)

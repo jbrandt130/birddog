@@ -3,6 +3,7 @@ from datetime import date
 
 from birddog.abstract_database import And, Or
 from birddog.documents import (
+    ACTIONS,
     BLANK,
     IMPLICIT_FILTERS,
     DocumentAccessError,
@@ -15,6 +16,7 @@ from birddog.documents import (
     label_prefix_filter,
     list_filter,
     plan_update,
+    reachable_actions,
     sees_anomalies,
     sort_spec,
     visible_codes,
@@ -52,6 +54,22 @@ class VisibilityTest(unittest.TestCase):
         self.assertFalse(can_curate(["site_admin"]))
         self.assertFalse(can_curate([]))
         self.assertFalse(can_curate(None))
+
+    def test_reachable_actions(self):
+        # the toolbar greys a stage that does not apply to the document in
+        # hand, but leaves out one the privilege can never reach at all
+        self.assertEqual(reachable_actions(CHECK), ["review", "postpone", "reject", "defer", "save"])
+        # a checker never has a "review" document, so no Escalate button; and
+        # never a new/rejected one, so no Check button
+        self.assertNotIn("escalate", reachable_actions(CHECK))
+        self.assertNotIn("check", reachable_actions(CHECK))
+        self.assertIn("escalate", reachable_actions(REVIEW))
+        # doc_admin sees every code, so every stage plus the save queue
+        for action in ("check", "review", "escalate", "schedule", "unschedule"):
+            self.assertIn(action, reachable_actions(ADMIN))
+        # privileges combine
+        self.assertEqual(reachable_actions(CHECK + ESCALATE), reachable_actions(ESCALATE))
+        self.assertEqual(reachable_actions([]), [])
 
     def test_anomalies(self):
         self.assertFalse(sees_anomalies(CHECK + REVIEW))
@@ -96,6 +114,14 @@ class ListFilterTest(unittest.TestCase):
         with self.assertRaises(DocumentAccessError):
             list_filter(REVIEW, anomalies_only=True)
 
+    def test_doc_type_filter(self):
+        f = list_filter(CHECK, doc_type="Vitals")
+        self.assertIn(("doc_type", "has", "Vitals"), f.conditions)
+        self.assertNotIn("doc_type", [c[0] for c in list_filter(CHECK).conditions if isinstance(c, tuple)])
+        for bad in ("", "  ", 5):
+            with self.subTest(bad=bad), self.assertRaises(DocumentError):
+                list_filter(CHECK, doc_type=bad)
+
     def test_label_prefix(self):
         self.assertIsNone(label_prefix_filter(" / "))
         self.assertIsNone(label_prefix_filter(None))
@@ -109,15 +135,18 @@ class ListFilterTest(unittest.TestCase):
 class ActionsTest(unittest.TestCase):
 
     def test_allowed_actions(self):
-        self.assertEqual(allowed_actions(doc(None)), ["check", "reject", "defer", "postpone", "save", "anomaly"])
-        self.assertEqual(allowed_actions(doc("new")), ["check", "reject", "defer", "postpone", "save", "anomaly"])
+        # new and blank are triage: every forward stage is reachable at once
+        triage = ["check", "review", "escalate", "reject", "defer", "postpone", "save", "anomaly"]
+        self.assertEqual(allowed_actions(doc(None)), triage)
+        self.assertEqual(allowed_actions(doc("new")), triage)
         self.assertEqual(allowed_actions(doc("check")), ["review", "reject", "defer", "postpone", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("review")), ["escalate", "reject", "defer", "postpone", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("escalate")), ["reject", "defer", "postpone", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("reject")), ["check", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("postpone")), ["check", "reject", "save", "anomaly"])
         self.assertEqual(allowed_actions(doc("defer")), ["check", "reject", "save", "anomaly"])
-        self.assertEqual(allowed_actions(doc("save")), ["anomaly"])
+        # a "save" with no save_status offers what pending does (see SaveStatusTest)
+        self.assertEqual(allowed_actions(doc("save")), ["schedule", "check", "reject", "defer", "postpone", "anomaly"])
         self.assertEqual(allowed_actions(doc("duplicate")), ["anomaly"])
         self.assertEqual(allowed_actions(doc("check", anomaly=True))[-1], "clear_anomaly")
 
@@ -133,7 +162,10 @@ class SaveStatusTest(unittest.TestCase):
         self.assertEqual(allowed_actions(save_doc("error")), ["schedule", "reject", "anomaly"])
         self.assertEqual(allowed_actions(save_doc("collision")), ["schedule", "reject", "anomaly"])
         self.assertEqual(allowed_actions(save_doc("complete")), ["anomaly"])
-        self.assertEqual(allowed_actions(save_doc(None)), ["anomaly"])
+        # blank is an import's unverified claim; it offers pending's moves, and
+        # scheduling it is how it gets verified (user, 2026-12-10)
+        for blank in (None, ""):
+            self.assertEqual(allowed_actions(save_doc(blank)), ["schedule", "check", "reject", "defer", "postpone", "anomaly"], blank)
 
     def test_schedule_and_unschedule(self):
         self.assertEqual(plan_update(save_doc("pending"), ADMIN, action="schedule"), {"save_status": "scheduled"})
@@ -141,10 +173,24 @@ class SaveStatusTest(unittest.TestCase):
                                      curated={"filename": "5-1-4b"}),
                          {"filename": "5-1-4b", "save_status": "scheduled"})
         self.assertEqual(plan_update(save_doc("scheduled"), ADMIN, action="unschedule"), {"save_status": "pending"})
+        self.assertEqual(plan_update(save_doc(None), ADMIN, action="schedule"), {"save_status": "scheduled"})
         with self.assertRaises(DocumentError):
             plan_update(save_doc("complete"), ADMIN, action="schedule")
         with self.assertRaises(DocumentError):
             plan_update(doc("check"), ADMIN, action="schedule")
+
+    def test_no_action_writes_complete(self):
+        # "complete" is evidence, not an assertion: only the FTP link policy
+        # (ftp.py) or the uploader may write it, never a curator's action
+        for status in (None, "pending", "scheduled", "error", "collision", "complete"):
+            for action in ACTIONS:
+                d = save_doc(status)
+                if action not in allowed_actions(d):
+                    continue
+                planned = plan_update(d, ADMIN, action=action,
+                                      anomaly_comment="x", comment=None)
+                self.assertNotEqual(planned.get("save_status"), "complete",
+                                    f"{status} + {action}")
 
     def test_schedule_is_doc_admin_only(self):
         # a document visible to others never offers schedule; check the explicit guard too
@@ -152,7 +198,8 @@ class SaveStatusTest(unittest.TestCase):
             plan_update(save_doc("pending"), ["doc_escalate"], action="schedule")
 
     def test_leaving_save_clears_save_settings(self):
-        for status, action in (("pending", "postpone"), ("pending", "check"), ("collision", "reject"), ("error", "reject")):
+        for status, action in (("pending", "postpone"), ("pending", "check"), ("collision", "reject"),
+                              ("error", "reject"), (None, "check"), (None, "reject")):
             self.assertEqual(plan_update(save_doc(status), ADMIN, action=action),
                              {"process_code": action, "save_status": None, "index_process_type": None})
         with self.assertRaises(DocumentError):
@@ -161,6 +208,9 @@ class SaveStatusTest(unittest.TestCase):
     def test_indexing_is_curated_while_pending(self):
         self.assertEqual(plan_update(save_doc("pending"), ADMIN, curated={"index_process_type": "not_indexed"}),
                          {"index_process_type": "not_indexed"})
+        for blank in (None, ""):
+            self.assertEqual(plan_update(save_doc("pending"), ADMIN, curated={"index_process_type": blank}),
+                             {"index_process_type": None})
         with self.assertRaises(DocumentError):
             plan_update(save_doc("pending"), ADMIN, curated={"index_process_type": "pending"})
         for status in ("scheduled", "error", "collision", "complete", None):
@@ -210,6 +260,12 @@ class PlanUpdateTest(unittest.TestCase):
         with self.assertRaises(DocumentError):
             plan_update(doc("check"), CHECK, action="save", index_process_type="pending")
 
+    def test_save_with_blank_indexing(self):
+        for blank in (None, ""):
+            self.assertEqual(plan_update(doc("check"), CHECK, action="save", index_process_type=blank),
+                             {"process_code": "save", "save_status": "pending",
+                              "index_process_type": None})
+
     def test_postpone_back_to_check(self):
         self.assertEqual(plan_update(doc("postpone"), ADMIN, action="check"), {"process_code": "check"})
         with self.assertRaises(DocumentError):
@@ -232,6 +288,28 @@ class PlanUpdateTest(unittest.TestCase):
         self.assertEqual(plan_update(doc("check"), CHECK, curated={"language": None}), {"language": []})
         self.assertEqual(plan_update(doc("check"), CHECK), {})
 
+    def test_curated_comments_replace(self):
+        # the comments field is curated directly: a curator can correct or clear it
+        self.assertEqual(plan_update(doc("check", comments="old"), CHECK,
+                                     curated={"comments": "corrected"}),
+                         {"comments": "corrected"})
+        self.assertEqual(plan_update(doc("check", comments="old"), CHECK,
+                                     curated={"comments": ""}),
+                         {"comments": ""})
+        # no edit at all leaves comments alone
+        self.assertEqual(plan_update(doc("check", comments="old"), CHECK), {})
+
+    def test_action_comment_appends_to_curated_edit(self):
+        # one request carrying both: the stamp goes after the edited body, so
+        # neither the edit nor the stamp is lost
+        self.assertEqual(plan_update(doc("check", comments="old"), CHECK, action="review",
+                                     curated={"comments": "kept"}, comment="stamp"),
+                         {"process_code": "review", "comments": "kept\nstamp"})
+        # an edit that clears the comments still takes the stamp
+        self.assertEqual(plan_update(doc("check", comments="old"), CHECK,
+                                     curated={"comments": ""}, comment="stamp"),
+                         {"comments": "stamp"})
+
     def test_refusals(self):
         cases = [
             (doc("review"), CHECK, {}, DocumentAccessError),                       # not visible
@@ -242,7 +320,6 @@ class PlanUpdateTest(unittest.TestCase):
             (doc("check"), CHECK, {"action": "clear_anomaly"}, DocumentError),     # not flagged
             (doc("check"), CHECK, {"action": "duplicate"}, DocumentError),         # not an action
             (doc("check"), CHECK, {"curated": {"process_code": "save"}}, DocumentError),
-            (doc("check"), CHECK, {"curated": {"comments": "x"}}, DocumentError),  # append only
             (doc("check"), CHECK, {"curated": {"doc_type": "Vitals"}}, DocumentError),
             (doc("check"), CHECK, {"curated": {"filename": 5}}, DocumentError),
             (doc("check"), CHECK, {"curated": ["filename"]}, DocumentError),

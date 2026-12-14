@@ -977,6 +977,15 @@ class TestDocumentsRoutes(unittest.TestCase):
                 resp = self.client.post("/documents", json={"ids": [1], "action": "review"})
                 self.assertEqual(resp.status_code, status)
 
+    def test_save_indexing_default_and_blank(self):
+        service.runtime.database = MagicMock()
+        for body, expected in (({"ids": [1], "action": "save"}, "externally_indexed"),
+                               ({"ids": [1], "action": "save", "index_process_type": ""}, ""),
+                               ({"ids": [1], "action": "save", "index_process_type": None}, None)):
+            with self.subTest(body=body), patch("birddog.service.documents.update_documents", return_value=[]) as op:
+                self.assertEqual(self.client.post("/documents", json=body).status_code, 200)
+                self.assertEqual(op.call_args.kwargs["index_process_type"], expected)
+
     def test_post_requires_object(self):
         service.runtime.database = MagicMock()
         self.assertEqual(self.client.post("/documents", json=[1]).status_code, 400)

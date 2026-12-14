@@ -39,7 +39,7 @@ WIKI_NAMESPACE_ALIASES = ("Архів", "Архіви")  # add others if they ex
 WIKI_NAMESPACE_FULL_ALIASES = ("Архів:", "Архіви/")  # add others if they exist
 WIKI_NAMESPACE_ID = '116' # use lookup_namespace_id() to find this out
 ROOT_HUB_TITLE  = "Архів:Архіви"  # already canonical: has the namespace prefix, no alias to normalize
-ROOT_HUB_LABEL  = "HOME"
+ROOT_HUB_LABEL  = "Wiki-Archives"
 ARCHIVES        = None
 API_URL         = f"{ARCHIVE_BASE}/w/api.php"
 
@@ -299,9 +299,89 @@ def remove_archive_root(title):
     del _archive_roots_cache[title]
     return True
 
+def archive_root_redirect(title):
+    """The title a registered root redirects to, or None (not a redirect, or
+    not registered)."""
+    title = canonicalize_title(title)
+    if _archive_roots_cache is None:
+        _load_archive_roots()
+    entry = _archive_roots_cache.get(title)
+    return entry.get("redirect_to") if entry else None
+
+def set_archive_root_redirect(title, redirect_to):
+    """Mark an already-registered root as a redirect to redirect_to, or clear
+    the mark with redirect_to=None. Redirect roots stay registered rather
+    than being removed: the tracker re-registers every root-shaped title it
+    holds on each startup (PageTracker._load_cache), and recent changes are
+    fetched with rcshow=!redirect, so a removed redirect would simply come
+    back, and the edit that turned a page into a redirect never reaches the
+    tracker at all. Keeping the entry, marked, makes that re-registration a
+    harmless no-op. Returns False (no-op) if the title isn't registered."""
+    title = canonicalize_title(title)
+    if _archive_roots_cache is None:
+        _load_archive_roots()
+    entry = _archive_roots_cache.get(title)
+    if entry is None:
+        return False
+    redirect_to = canonicalize_title(redirect_to) if redirect_to else None
+    if entry.get("redirect_to") == redirect_to:
+        return True
+    updated = dict(entry)
+    if redirect_to:
+        updated["redirect_to"] = redirect_to
+    else:
+        updated.pop("redirect_to", None)
+    _archive_roots_kv.insert(_ARCHIVE_ROOTS_NAMESPACE, title, json.dumps(updated))
+    _archive_roots_cache[title] = updated
+    return True
+
+def find_redirects(titles, batch_size=50):
+    """Ask the archive wiki which of titles are redirects. Returns
+    {title: target title} for the redirects only, both canonicalized. Titles
+    that are missing or not redirects are left out. Raises on a failed API
+    call, so a caller never mistakes an outage for "no redirects"."""
+    result = {}
+    titles = list(titles)
+    for i in range(0, len(titles), batch_size):
+        batch = titles[i:i + batch_size]
+        response = fetch_url(API_URL, data={
+            "action": "query",
+            "format": "json",
+            "redirects": 1,
+            "titles": "|".join(batch),
+        }, return_json=True, method="POST")
+        query = response.get("query", {})
+        for redirect in query.get("redirects", []):
+            # "from" is the wiki's normalized form (spaces, not underscores),
+            # so canonicalize both ends before matching our titles
+            result[canonicalize_title(redirect["from"])] = canonicalize_title(redirect["to"])
+    return result
+
+def sweep_archive_root_redirects():
+    """Re-check every registered root (except the hub) against the wiki and
+    set or clear its redirect mark. Needed because the tracker never sees a
+    page turn into a redirect (rcshow=!redirect), and catches the reverse
+    too: a redirect that becomes a real archive again. Returns the number of
+    entries whose mark changed."""
+    if _archive_roots_cache is None:
+        _load_archive_roots()
+    titles = [t for t in _archive_roots_cache if t != ROOT_HUB_TITLE]
+    redirects = find_redirects(titles)
+    changed = 0
+    for title in titles:
+        target = redirects.get(title)
+        if _archive_roots_cache[title].get("redirect_to") != target:
+            set_archive_root_redirect(title, target)
+            _logger.info(f"archive root {title!r}: redirect_to={target!r}")
+            changed += 1
+    return changed
+
 def all_archive_roots():
-    """All discovered archive roots as {title, label, description, url},
-    sorted by label. Excludes ROOT_HUB_TITLE itself -- it's reachable via the
+    """All discovered archive roots as {title, label, description, url,
+    redirect_to}, sorted by label. redirect_to is the target title for a
+    root that is now a redirect, else None; redirect roots are included so
+    the Archives tab can show them, and the client leaves them out of its
+    archive pickers. Excludes ROOT_HUB_TITLE itself -- it's reachable via the
     permanent breadcrumb home icon, not the archive picker."""
     if _archive_roots_cache is None:
         _load_archive_roots()
@@ -311,6 +391,7 @@ def all_archive_roots():
             "label": entry["label"],
             "description": entry.get("description", ""),
             "url": page_url_from_title(title),
+            "redirect_to": entry.get("redirect_to"),
         }
         for title, entry in _archive_roots_cache.items()
         if title != ROOT_HUB_TITLE
@@ -474,7 +555,11 @@ def title_lineage_labels(title):
 def page_label(title):
     title = canonicalize_title(title)
     split_title = title.split("/", 1)
-    label_root = LABELS_BY_PREFIX.get(split_title[0]) or archive_root_label(split_title[0])
+    # the archive list (KV store) is the source of archive labels, so a
+    # rename there reaches every page label; the curated table only covers
+    # curated archives that aren't in the list (e.g. a root page that doesn't
+    # exist on the wiki)
+    label_root = archive_root_label(split_title[0]) or LABELS_BY_PREFIX.get(split_title[0])
     if not label_root:
         return title.removeprefix(f"{WIKI_NAMESPACE}:")
     tail = [transliterate(t) for t in split_title[1:]]
@@ -484,74 +569,84 @@ def get_root_label(label):
     return label.split("/")[0]
 
 # -------------------------------------------------------------------------------
-# archive label priority (for choosing among a Document's owning pages when they
-# span more than one archive -- see database_updater.py refresh_doc_lookups())
-
-# Stable, deterministic precedence order for archive root labels. Ordinal
-# position only needs to break ties consistently -- empirically, real
-# document-owned-by-two-different-archives conflicts are rare, so this list
-# doesn't encode any meaningful real-world importance ranking between two
-# "primary" archives. What does matter is that cross-cutting index /
-# finding-aid archives (see _AGGREGATOR_ARCHIVE_LABELS below) always lose to a
-# "primary" archive, since they aggregate records that already belong to some
-# other, more specific archive.
-_ARCHIVE_LABEL_ORDER = [
-    "AGAD", "ANK", "AVPRI", "Akty_tsyvilnoho_stanu_v_Ukrayini_(1917-1950)",
-    "Arkhivnyy_viddil_Brovarskoyi_rayderzhadministratsiyi",
-    "Arkhivnyy_viddil_Buchanskoyi_rayderzhadministratsiyi",
-    "Bila_Tserkva", "CDIAK", "CSAMM", "CSDAG", "DAARK", "DACHGO", "DACHKO",
-    "DACHVO", "DADNO", "DADO", "DAHEO", "DAHMO", "DAHO", "DAIFO", "DAK",
-    "DAKIRO", "DAKO", "DAKRE-R", "DALO", "DALUO", "DAMO", "DAOO", "DAPO",
-    "DARO", "DAS", "DASO", "DATO", "DAVIO", "DAVO", "DAZHO", "DAZKO", "DAZPO",
-    "DISZMO-Digital collections", "Decerkva-MalaLuka", "Decerkva-Novoselytsya",
-    "Decerkva-Ostapivka", "Decerkva-Perevolochna", "Decerkva-Trostyanets",
-    "Decerkva-Verkhnie", "Decerkva-Zolotolyn",
-    "Dokumenty_z_istoriyi_Zakhidnoyi_Slobozhanshchyny_(suchasnyy_Bohodukhivskyy_rayon)",
-    "GAVO", "GDA-MOD", "GDA-MVS", "GDA-SSU", "GDA-SZRU", "Heo", "IANANU",
-    "ILNAN-Digital collections", "IMFE", "IMFE-2", "IR-NBUV", "Inventarium",
-    "Inventarium-2", "KPDIMZ-Church records", "KUIZA", "Karazin", "Kremenchuk",
-    "Kyyiv", "LNB", "LVIA", "MAB-LT", "MVK-IF", "Memuary_Abrama_Bondarenka",
-    "Memuary_Abrama_Bondarenka_(drukovanyy_variant)", "NIAB", "NIAB-2",
-    "NML-AS", "NMTSh", "OMELNIK", "OMR", "ONU", "Perepys_Bohodukhova_(1667)",
-    "RGADA", "RGIA", "Revizki_kazky_Chernihivskoyi_huberniyi",
-    "Revizki_kazky_Katerynoslavskoyi_huberniyi",
-    "Revizki_kazky_Kyyivskoyi_huberniyi",
-    "Revizki_kazky_Podilskoyi_huberniyi",
-    "Revizki_kazky_Volynskoyi_huberniyi",
-    "Spysok_dokumentiv_Tarashchanskoho_mahistratu", "TSDAVO",
-    "TSDAZU", "TSDIAL",
-]
-
-# cross-cutting index / finding-aid archives: these collect references to
-# records that (when present) are also owned by some other, more specific
-# archive, so they should always lose a Document-label tiebreak to that other
-# archive rather than being picked just because of link order.
-_AGGREGATOR_ARCHIVE_LABELS = {
-    "Heo",
-    "Inventarium",
-    "Inventarium-2",
-    "Akty_tsyvilnoho_stanu_v_Ukrayini_(1917-1950)",
-    "Revizki_kazky_Chernihivskoyi_huberniyi",
-    "Revizki_kazky_Katerynoslavskoyi_huberniyi",
-    "Revizki_kazky_Kyyivskoyi_huberniyi",
-    "Revizki_kazky_Podilskoyi_huberniyi",
-    "Revizki_kazky_Volynskoyi_huberniyi",
+# archive priority (for choosing among a Document's owning pages when they span
+# more than one archive -- see database_updater.py refresh_doc_lookups())
+#
+# Keyed by the archive's root title, not its label: labels can be renamed
+# (utility/rename_archive.py), titles only change when the wiki page moves.
+#
+# Cross-cutting index / finding-aid archives collect references to records that
+# (when present) are also owned by some other, more specific archive, so they
+# always lose a Document tiebreak to that other archive rather than being picked
+# just because of link order. Among the rest, the title itself breaks ties --
+# the order carries no real-world ranking, it only has to be deterministic.
+_AGGREGATOR_ARCHIVE_TITLES = {
+    "Архів:Гео",
+    "Архів:Інвентаріум",
+    'Архів:Проєкт_"Інвентаріум"',
+    "Архів:Акти_цивільного_стану_в_Україні_(1917-1950)",
+    "Архів:Ревізькі_казки_Чернігівської_губернії",
+    "Архів:Ревізькі_казки_Катеринославської_губернії",
+    "Архів:Ревізькі_казки_Київської_губернії",
+    "Архів:Ревізькі_казки_Подільської_губернії",
+    "Архів:Ревізькі_казки_Волинської_губернії",
 }
 
-_ARCHIVE_LABEL_PRIORITY = {
-    label: (1 if label in _AGGREGATOR_ARCHIVE_LABELS else 0, i)
-    for i, label in enumerate(_ARCHIVE_LABEL_ORDER)
-}
-# a label outside the curated list above (e.g. a newly auto-registered root --
-# see register_archive_root()) gets normal-tier priority, ordered after every
-# curated label but still ahead of any aggregator
-_UNKNOWN_ARCHIVE_LABEL_PRIORITY = (0, len(_ARCHIVE_LABEL_ORDER))
+def archive_root_title_for_label(label):
+    """The root title of the archive whose label is label: the archive list
+    first, then the curated table. None if no archive (or more than one in
+    the list) has it."""
+    if not label:
+        return None
+    if label == ROOT_HUB_LABEL:
+        return ROOT_HUB_TITLE
+    if _archive_roots_cache is None:
+        _load_archive_roots()
+    titles = [t for t, e in _archive_roots_cache.items() if e.get("label") == label]
+    if len(titles) == 1:
+        return titles[0]
+    if titles:
+        return None
+    curated = [t for t, l in LABELS_BY_PREFIX.items() if l == label]
+    return curated[0] if len(curated) == 1 else None
 
-def archive_label_priority(label):
+def archive_root_title_from_url(url):
+    """The root title of a known archive (in the archive list or the curated
+    table) when url is one of its archive-wiki pages, else None. None covers
+    any other url, e.g. an importer "Document without a page" row (url = the
+    document itself) or an importer row under a made-up title such as
+    "Архів:ДАХЕО-Д/1/1/52" that isn't an archive of its own."""
+    prefix = f"{ARCHIVE_BASE}/wiki/"
+    if not url or not url.startswith(prefix):
+        return None
+    raw = unquote(url[len(prefix):])
+    # only archive-namespace pages; canonicalize_title() would otherwise
+    # prefix the namespace onto e.g. a "Файл:" title
+    if not raw.startswith(WIKI_NAMESPACE_FULL_ALIASES):
+        return None
+    root = canonicalize_title(raw).split("/", 1)[0]
+    return root if is_known_archive_root(root) else None
+
+def is_known_archive_root(title):
+    title = canonicalize_title(title)
+    if title == ROOT_HUB_TITLE or title in LABELS_BY_PREFIX:
+        return True
+    if _archive_roots_cache is None:
+        _load_archive_roots()
+    return title in _archive_roots_cache
+
+def is_aggregator_archive(root_title):
+    return bool(root_title) and canonicalize_title(root_title) in _AGGREGATOR_ARCHIVE_TITLES
+
+def archive_priority(root_title):
     """Sort key for archive precedence: lower sorts first. Used to pick one
     'winning' owning page when a Document is linked to pages in more than one
-    archive."""
-    return _ARCHIVE_LABEL_PRIORITY.get(label, _UNKNOWN_ARCHIVE_LABEL_PRIORITY)
+    archive. root_title is the archive's root title (e.g. "Архів:ДАХмО");
+    None or "" (unknown) sorts as a primary archive, after every known title."""
+    if not root_title:
+        return (0, "\uffff")
+    root_title = canonicalize_title(root_title)
+    return (1 if root_title in _AGGREGATOR_ARCHIVE_TITLES else 0, root_title)
 
 def is_archive(title):
     title = canonicalize_title(title)

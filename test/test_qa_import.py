@@ -58,9 +58,26 @@ def _opus_sheet():
 
 
 class TestHelpers(unittest.TestCase):
-    def test_expected_when_transcribed(self):
-        self.assertEqual(qa_import.expected_when_transcribed(datetime.datetime(2025, 9, 1)), "2025-09-01")
-        self.assertEqual(qa_import.expected_when_transcribed("Apr 2025"), "Apr 2025")
+    def test_date_as_displayed(self):
+        show = qa_import.date_as_displayed
+        self.assertEqual(show(datetime.datetime(2026, 3, 1), "mmm yyyy"), "Mar 2026")
+        self.assertEqual(show(datetime.datetime(2026, 3, 1), "mmmm yy"), "March 26")
+        # a file name the sheet turned into a date
+        self.assertEqual(show(datetime.datetime(2016, 1, 2), "m-d-yy"), "1-2-16")
+        self.assertEqual(show(datetime.datetime(2004, 11, 1), "m\\-d\\-yy;@"), "11-1-04")
+        self.assertEqual(show(datetime.datetime(2025, 9, 1), "[$-409]dd.mm.yyyy"), "01.09.2025")
+        # no date part, or a time part: YYYY-MM-DD
+        self.assertEqual(show(datetime.datetime(2025, 9, 1), "General"), "2025-09-01")
+        self.assertEqual(show(datetime.datetime(2025, 9, 1), "yyyy-mm-dd h:mm"), "2025-09-01")
+
+    def test_displayed(self):
+        ws = Workbook().active
+        ws["A1"] = datetime.datetime(2025, 4, 1)
+        ws["A1"].number_format = "mmm yyyy"
+        ws["A2"] = "Apr 2025"
+        ws["A3"] = 3.0
+        self.assertEqual([qa_import.displayed(ws[c]) for c in ("A1", "A2", "A3")],
+                         ["Apr 2025", "Apr 2025", "3"])
 
     def test_wiki_url(self):
         self.assertEqual(
@@ -101,7 +118,7 @@ class TestOpusSheet(unittest.TestCase):
             ("row not imported (no link)", "A9"),
         })
         n7 = next(r for r in f.rows if r["cell"] == "N7")
-        self.assertEqual(n7["expected"], "2026-03-01")
+        self.assertEqual(n7["expected"], "Mar 2026")
 
     def test_row_without_file_checked_on_self_link_record(self):
         index = _identity_index()
@@ -110,7 +127,7 @@ class TestOpusSheet(unittest.TestCase):
         index.add_page({"url": PAGE + "/1", "description": "Lists", "years": "1865", "comments": "[JB] note"})
         index.add_page({"url": red, "description": "Orders", "years": ""})
         index.add_doc({"url": FILE, "OLD_doc_type": ["O", "V"], "OLD_process_code": "C1",
-                       "comments": "[JB] note", "when_transcribed": "2026-03-01"})
+                       "comments": "[JB] note", "when_transcribed": "Mar 2026"})
         index.add_doc({"url": red, "OLD_doc_type": ["L"]})
         found, _ = self._run(index)
         self.assertEqual(found, {("row not imported (no link)", "A9")})

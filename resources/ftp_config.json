@@ -1,6 +1,6 @@
 {
     "host": "sftp.jewishgen.org",
-    "user": "jbrandt",
+    "user": "SFTP_USER",
     "password": "SFTP_PASSWORD",
     "port": 22,
     "heartbeat_interval": 600,

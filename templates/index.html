@@ -556,11 +556,20 @@
         <button class="btn btn-sm btn-outline-secondary" id="dt-refresh" title="Reload the list"><i class="bi bi-arrow-clockwise"></i></button>
         <div class="ms-auto small text-body-secondary" id="dt-summary"></div>
       </div>
+      <!-- filter rows: process code, save status (save list only), then the
+           rest; a fixed-width label column keeps the controls left-aligned -->
+      <div class="d-flex flex-wrap align-items-center gap-3" id="dt-pc-row">
+        <span class="small fw-semibold dt-filter-label" id="dt-pc-label">Process code</span>
+        <div class="btn-group btn-group-sm dt-pc-group" id="dt-pc-filter" role="radiogroup" aria-labelledby="dt-pc-label"></div>
+      </div>
+      <!-- save status: the second row, only while the save list is shown -->
+      <div class="d-flex flex-wrap align-items-center gap-3 d-none" id="dt-ss-row">
+        <span class="small fw-semibold dt-filter-label" id="dt-ss-label">Save status</span>
+        <div class="btn-group btn-group-sm dt-pc-group" id="dt-ss-filter" role="radiogroup" aria-labelledby="dt-ss-label"></div>
+      </div>
       <div class="d-flex flex-wrap align-items-center gap-3 d-none" id="dt-filter-row">
-        <label class="small fw-semibold" id="dt-pc-label" for="dt-pc-filter">Process code</label>
-        <select class="form-select form-select-sm w-auto" id="dt-pc-filter"></select>
-        <label class="small fw-semibold" id="dt-ss-label" for="dt-ss-filter" hidden>Save status</label>
-        <select class="form-select form-select-sm w-auto" id="dt-ss-filter" hidden></select>
+        <label class="small fw-semibold dt-filter-label" for="dt-dt-filter">Doc type</label>
+        <select class="form-select form-select-sm w-auto" id="dt-dt-filter"></select>
         <div class="form-check mb-0 ps-4 border-start" id="dt-anomaly-wrap">
           <input class="form-check-input ms-0 me-1" type="checkbox" id="dt-anomaly-only">
           <label class="form-check-label small" for="dt-anomaly-only"><i class="bi bi-exclamation-triangle-fill text-danger"></i> Anomalies only</label>
@@ -590,19 +599,20 @@
       </div>
     </div>
     <aside class="card dt-editor d-none" id="dt-editor" aria-label="Document editor">
-        <!-- toolbar: actions on the ticked rows (else the focused one), then editing -->
+        <!-- toolbar: process-code actions on the ticked rows, else the focused one -->
         <div class="card-header bg-body" id="dt-toolbar">
           <div class="dt-tb-actions border rounded p-2 bg-body-tertiary" id="dt-tb-actions" role="toolbar" aria-label="Actions"></div>
-          <div class="dt-tb-edit d-flex gap-1 mt-2" role="toolbar" aria-label="Editing">
-            <button class="btn btn-sm btn-outline-primary" id="dt-tb-apply">Apply changes</button>
-            <button class="btn btn-sm btn-outline-secondary" id="dt-tb-revert">Revert changes</button>
-            <div class="ms-auto d-flex gap-1">
-              <button class="btn btn-sm btn-outline-secondary" id="dt-tb-prev" aria-label="Previous record" title="Previous record"><i class="bi bi-chevron-left"></i></button>
-              <button class="btn btn-sm btn-outline-secondary" id="dt-tb-next" aria-label="Next record" title="Next record"><i class="bi bi-chevron-right"></i></button>
-            </div>
-          </div>
         </div>
         <div class="dt-editor-body" id="dt-editor-body"></div>
+        <!-- editing: kept next to the Curated information box it acts on (#178) -->
+        <div class="card-footer bg-body dt-tb-edit d-flex gap-1" role="toolbar" aria-label="Editing">
+          <button class="btn btn-sm btn-outline-primary" id="dt-tb-apply">Apply changes</button>
+          <button class="btn btn-sm btn-outline-secondary" id="dt-tb-revert">Revert changes</button>
+          <div class="ms-auto d-flex gap-1">
+            <button class="btn btn-sm btn-outline-secondary" id="dt-tb-prev" aria-label="Previous record" title="Previous record"><i class="bi bi-chevron-left"></i></button>
+            <button class="btn btn-sm btn-outline-secondary" id="dt-tb-next" aria-label="Next record" title="Next record"><i class="bi bi-chevron-right"></i></button>
+          </div>
+        </div>
     </aside>
   </div>
 
@@ -880,6 +890,7 @@
           <option value="externally_indexed">Indexed Externally</option>
           <option value="internally_indexed">Indexed Internally</option>
           <option value="not_indexed">Not Indexed</option>
+          <option value="">(blank)</option>
         </select>
       </div>
       <div id="dt-action-text-row">

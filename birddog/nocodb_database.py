@@ -831,6 +831,12 @@ class NocoDBDatabase(Database):
                 if "," in item:
                     raise ValueError(f"'in' items cannot contain commas: {condition!r}")
             value = ",".join(items)
+        elif op == "has":
+            # NocoDB reads a comma in anyof's value as a list of options
+            value = self._encode_where_value(condition, value)
+            if "," in value:
+                raise ValueError(f"'has' option cannot contain commas: {condition!r}")
+            op = "anyof"
         else:
             value = self._encode_where_value(condition, value)
         return f"({field_id},{op},{value})"

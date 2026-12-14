@@ -13,8 +13,11 @@ from birddog.abstract_database import InvalidRecordId
 from birddog.database import Database
 from birddog.wiki import (
     API_URL,
-    archive_label_priority,
+    archive_priority,
+    archive_root_title_for_label,
+    archive_root_title_from_url,
     canonicalize_title,
+    is_aggregator_archive,
     db_excluded,
     page_label,
     get_root_label,
@@ -40,6 +43,16 @@ _logger = get_logger()
 
 def _normalize_date_string(s):
     return str(datetime.fromisoformat(s.replace("Z", "+00:00")))
+
+def page_root_title(page_rec):
+    """The archive root title (e.g. "Архів:ДАХмО") of a Pages record: from its
+    url when that is an archive-wiki page, else (an importer "Document without
+    a page" row, whose url is the document) from its root_label. None when
+    neither identifies an archive. Archive precedence is keyed by this rather
+    than by root_label alone, which a rename can change."""
+    page_rec = page_rec or {}
+    return (archive_root_title_from_url(page_rec.get("url"))
+            or archive_root_title_for_label(page_rec.get("root_label")))
 
 def _normalize_title(title):
     # ensure no spaces in title, and remove namespace qualifier
@@ -300,12 +313,12 @@ def _is_document_file_url(url):
 def is_bibliographical_placement(url, owner_pages):
     """Placement rule for finding aids: a document file whose owning pages are
     all fond or opus pages of a (non-aggregator) archive. owner_pages are Pages
-    records with "level" and "root_label"; an aggregator archive's page (e.g.
-    Heo, whose pages sit at fond depth but link real case files) disqualifies."""
+    records with "level" and "url"; an aggregator archive's page (e.g. Гео,
+    whose pages sit at fond depth but link real case files) disqualifies."""
     pages = list(owner_pages)
     return (bool(pages)
             and all(p.get("level") in _BIBLIOGRAPHICAL_PAGE_LEVELS
-                    and not archive_label_priority(p.get("root_label"))[0]
+                    and not is_aggregator_archive(page_root_title(p))
                     for p in pages)
             and _is_document_file_url(url))
 
@@ -1799,14 +1812,14 @@ class DatabaseUpdater:
         candidates = [page_map[p] for p in owner_ids if p in page_map]
         if not candidates:
             return None
-        # precedence: the page's archive (lower archive_label_priority wins,
+        # precedence: the page's archive (lower archive_priority wins,
         # e.g. a "primary" archive beats an aggregator like Inventarium) -> the
         # deepest (most specific/leaf-most) label within that archive -> a
         # numerically-aware ("631/2" before "631/10") ordering among ties, so
         # the choice among several owning pages is deterministic rather than
         # depending on arbitrary link order
         return min(candidates, key=lambda p: (
-            archive_label_priority(p.get("root_label")),
+            archive_priority(page_root_title(p)),
             -len((p.get("label") or "").split("/")),
             p.get("seq_label") or "",
         ))
@@ -1861,7 +1874,10 @@ class DatabaseUpdater:
             page_ids.extend(p)
         page_ids = list(set(page_ids))
 
-        page_recs = self._db.read("Pages", page_ids, fields=_lookup_fields)
+        # "url" too: archive precedence is keyed by each page's root title.
+        # It is read alongside, not copied -- _lookup_fields alone go to the
+        # Document, whose own url must not be overwritten
+        page_recs = self._db.read("Pages", page_ids, fields=_lookup_fields + ["url"])
         # read() returns {} for a dangling owning_pages link (deleted page record);
         # drop those rather than crashing on the missing "Id" key
         page_map = { r["Id"]: r for r in page_recs if r }

@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import time
 import uuid
 import unittest
@@ -279,6 +280,35 @@ class TestStores(unittest.TestCase):
 
         with self.subTest(impl="dynamodb"):
             self._run_common_kv_store_tests(ddb_kv, "dynamodb")
+
+    def test_sqlite_key_value_store_closes_connections(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "key_value_store_test.db")
+            sqlite_kv = SQLiteKeyValueStore(db_path=db_path)
+            conn = None
+            try:
+                with sqlite_kv._conn() as conn:
+                    conn.execute("SELECT 1")
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    conn.execute("SELECT 1")
+            finally:
+                if conn is not None:
+                    conn.close()
+
+    def test_sqlite_key_value_store_closes_connections_after_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "key_value_store_test.db")
+            sqlite_kv = SQLiteKeyValueStore(db_path=db_path)
+            conn = None
+            try:
+                with self.assertRaises(RuntimeError):
+                    with sqlite_kv._conn() as conn:
+                        raise RuntimeError("operation failed")
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    conn.execute("SELECT 1")
+            finally:
+                if conn is not None:
+                    conn.close()
 
     def test_dynamodb_batch_parallelism_correctness(self):
         # issue #83 follow-up: insert_many/get_many/remove_many now fan their

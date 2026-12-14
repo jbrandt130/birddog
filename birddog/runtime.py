@@ -19,6 +19,7 @@ from birddog.wiki import (
     title_in_scope,
     is_root_title,
     remove_archive_root,
+    sweep_archive_root_redirects,
     )
 from birddog.tracker import (
     PageTracker,
@@ -133,13 +134,32 @@ class PageUpdateManager(HeartbeatManager):
     _HEARTBEAT_INTERVAL             = 60 * 5 # seconds
     _API_DELAY                      = 1 # seconds
     _TITLE_BATCH_SIZE               = max(int(_HEARTBEAT_INTERVAL / _API_DELAY + .5), 1)
+    # archive-root redirect check: two API calls for ~100 roots, and a page
+    # rarely turns into a redirect, so hourly is plenty
+    _REDIRECT_SWEEP_INTERVAL        = 60 * 60 # seconds
 
     def __init__(self, runtime):
         _logger.info(f"PageUpdateManager.init(): detect_environment=={detect_environment()}")
         self._runtime = runtime
         self._tracker = PageTracker()
         self._kv_store = KeyValueStore()
+        self._last_redirect_sweep = None  # monotonic time; None = sweep on first heartbeat
         super().__init__(interval=PageUpdateManager._HEARTBEAT_INTERVAL)
+
+    def _sweep_archive_root_redirects(self):
+        now = time.monotonic()
+        if self._last_redirect_sweep is not None and \
+                now - self._last_redirect_sweep < self._REDIRECT_SWEEP_INTERVAL:
+            return
+        self._last_redirect_sweep = now
+        try:
+            changed = sweep_archive_root_redirects()
+            if changed:
+                _logger.info(f"PageUpdateManager: {changed} archive root redirect mark(s) changed")
+        except Exception:
+            # best effort, like root discovery itself: never let it break the
+            # tracker's page-update job; the next sweep retries
+            _logger.exception("PageUpdateManager: archive root redirect sweep failed")
 
     def heartbeat(self):
         _logger.info("PageUpdateManager: checking for page updates...")
@@ -221,6 +241,8 @@ class PageUpdateManager(HeartbeatManager):
                     break
                 # back off - and try the next item
                 time.sleep(10)
+
+        self._sweep_archive_root_redirects()
 
         self._runtime.trim_logs()
         _logger.info("PageUpdateManager: finished update check...")

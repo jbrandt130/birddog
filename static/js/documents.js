@@ -3,7 +3,8 @@
 // POST /documents (edits + actions), GET/POST /documents/preferences.
 // Workflow rules live in birddog/documents.py; the server sends each row's
 // allowed actions and the user's visible process codes, and re-checks every
-// change. Comments only ever append.
+// change. An action's comment appends a stamped line; the comments field
+// itself is curated like any other (issue #180).
 
 (function () {
 "use strict";
@@ -16,7 +17,7 @@ const DOC_SCOPES = ["Individual", "Group"];
 const LANGUAGES = ["Czech", "English", "French", "German", "Hebrew", "Hungarian", "Latin", "Polish", "Romanian",
                    "Russian", "Slovak", "Yiddish", "Ukrainian"];
 const MULTI = {doc_type: DOC_TYPES, doc_structure: DOC_STRUCTURES, doc_scope: DOC_SCOPES, language: LANGUAGES};
-const CURATED = ["doc_type", "doc_structure", "doc_scope", "language", "filename", "index_process_type"];
+const CURATED = ["doc_type", "doc_structure", "doc_scope", "language", "filename", "index_process_type", "comments"];
 
 const PROCESS_CODES = {
   new:       {stage: "entry", d: "Entry level: newly imported; awaiting initial review"},
@@ -64,6 +65,10 @@ const COLUMN_DEFS = [
 const FIXED_COLS = [{key: "_sel", w: 34}, {key: "label", title: "Label", w: 190}];
 const DEFAULT_COLUMNS = ["page_native_description", "page_description", "years", "page_count", "byte_size", "doc_type", "last_updated"];
 const MIN_COL_W = 50;
+// process-code filter: "*" is an explicit "any", null is "not chosen yet"
+// (the first visit then lands on the first code the user can see)
+const ANY_CODE = "*";
+const anyCode = () => prefs.pcFilter === ANY_CODE;
 const THUMB_WIDTHS = [120, 250, 330, 500, 960, 1280, 1920];   // standard Wikimedia widths
 
 // ---------- state ----------
@@ -76,11 +81,13 @@ const prefs = {           // saved per user (Birddog Users.doc_preferences)
   pcFilter: null,
   anomalyOnly: false,
   saveFilter: null,       // save_status filter when the process code is save; null = any, "" = blank
+  docTypeFilter: null,    // one doc_type option; null = any
 };
 const state = {
   started: false,
   codes: [],              // process codes this user can see ("" = blank)
   seesAnomalies: false,
+  stageActions: [],       // stages this privilege can ever reach (server-sent)
   rows: [],               // current page
   total: null,
   cursors: [null],        // cursors[i] fetches page i
@@ -172,12 +179,15 @@ async function loadPrefs() {
 // ---------- loading ----------
 function filterParams() {
   const q = new URLSearchParams();
-  if (prefs.pcFilter !== null && prefs.pcFilter !== undefined) q.set("process_code", prefs.pcFilter === "" ? "(blank)" : prefs.pcFilter);
+  // absent: every code the user can see, which is what "any" asks for
+  if (prefs.pcFilter !== null && prefs.pcFilter !== undefined && !anyCode())
+    q.set("process_code", prefs.pcFilter === "" ? "(blank)" : prefs.pcFilter);
   const prefix = normPrefix();
   if (prefix) q.set("prefix", prefix);
   if (prefs.anomalyOnly && state.seesAnomalies) q.set("anomalies", "1");
   if (prefs.pcFilter === "save" && prefs.saveFilter !== null && prefs.saveFilter !== undefined)
     q.set("save_status", prefs.saveFilter === "" ? "(blank)" : prefs.saveFilter);
+  if (prefs.docTypeFilter) q.set("doc_type", prefs.docTypeFilter);
   q.set("sort", prefs.sort.key);
   q.set("dir", prefs.sort.dir > 0 ? "asc" : "desc");
   q.set("limit", prefs.pageSize);
@@ -206,6 +216,7 @@ async function loadPage(page, {withTotal = false, focus = "keep"} = {}) {
     showError("");
     state.codes = data.process_codes || [];
     state.seesAnomalies = !!data.sees_anomalies;
+    state.stageActions = data.stage_actions || [];
     if (prefs.pcFilter === null && state.codes.length > 1) {
       // first visit: the filter shows one process code at a time
       prefs.pcFilter = state.codes[0];
@@ -253,36 +264,66 @@ function renderFilters() {
   const codes = state.codes;
   const showCodes = codes.length > 1;
   $("dt-pc-label").hidden = $("dt-pc-filter").hidden = !showCodes;
+  $("dt-pc-row").classList.toggle("d-none", !showCodes);
   const pcDesc = c => (PROCESS_CODES[c] || {}).d || "No process code";
-  const sel = $("dt-pc-filter");
-  sel.innerHTML = codes.map(c =>
-    `<option value="${esc(c)}" title="${esc(pcDesc(c))}" ${prefs.pcFilter === c ? "selected" : ""}>${esc(codeName(c))}</option>`).join("");
-  sel.title = pcDesc(sel.value);
+  // a row of tight toggle buttons that behave as a radio group, in the
+  // user's order (user, 2026-12-09); "(blank)" and anything unlisted last
+  const PC_BUTTON_ORDER = ["new", "check", "save", "reject", "defer", "postpone", "review", "escalate"];
+  const rank = c => { const i = PC_BUTTON_ORDER.indexOf(c); return i < 0 ? PC_BUTTON_ORDER.length + (c ? 0 : 1) : i; };
+  const grp = $("dt-pc-filter");
+  const opts = [[ANY_CODE, "any", "Every process code you can see"],
+                ...[...codes].sort((a, b) => rank(a) - rank(b)).map(c => [c, codeName(c), pcDesc(c)])];
+  grp.innerHTML = opts.map(([c, text, desc]) => {
+    const id = `dt-pcf-${c === ANY_CODE ? "any" : c || "blank"}`;
+    return `<input type="radio" class="btn-check" name="dt-pcf" id="${esc(id)}" value="${esc(c)}" autocomplete="off" ${prefs.pcFilter === c ? "checked" : ""}>
+      <label class="btn btn-outline-primary" for="${esc(id)}" title="${esc(desc)}">${esc(text)}</label>`;
+  }).join("");
   // Cancel in the unsaved-changes prompt re-renders, putting the old code back
-  sel.onchange = () => guard(() => { prefs.pcFilter = sel.value; savePrefs(); reload(); }, renderFilters);
+  grp.querySelectorAll('input[name="dt-pcf"]').forEach(r => r.onchange = () =>
+    guard(() => {
+      prefs.pcFilter = r.value;
+      // a mixed list is unreadable without the code, so show that column the
+      // first time "any" is picked; the Columns dialog can drop it again
+      if (anyCode() && !prefs.columns.includes("process_code")) prefs.columns = ["process_code", ...prefs.columns];
+      savePrefs();
+      reload();
+    }, renderFilters));
   // save status: only for the save list (only doc_admin sees save documents)
   const showSave = showCodes && prefs.pcFilter === "save";
-  $("dt-ss-label").hidden = $("dt-ss-filter").hidden = !showSave;
+  $("dt-ss-row").classList.toggle("d-none", !showSave);
   if (showSave) {
+    // tight toggle buttons acting as a radio group, like the process codes
     const ss = $("dt-ss-filter"), cur = prefs.saveFilter === null || prefs.saveFilter === undefined ? "*" : prefs.saveFilter;
     const opts = [["*", "any", "Every save status"], ...Object.entries(SAVE_STATUSES).map(([k, d]) => [k, k, d]), ["", "(blank)", "No save status (e.g. imported, already saved)"]];
-    ss.innerHTML = opts.map(([v, t, d]) => `<option value="${esc(v)}" title="${esc(d)}" ${cur === v ? "selected" : ""}>${esc(t)}</option>`).join("");
-    ss.onchange = () => guard(() => { prefs.saveFilter = ss.value === "*" ? null : ss.value; savePrefs(); reload(); }, renderFilters);
+    ss.innerHTML = opts.map(([v, t, d]) => {
+      const id = `dt-ssf-${v === "*" ? "any" : v || "blank"}`;
+      return `<input type="radio" class="btn-check" name="dt-ssf" id="${esc(id)}" value="${esc(v)}" autocomplete="off" ${cur === v ? "checked" : ""}>
+        <label class="btn btn-outline-primary" for="${esc(id)}" title="${esc(d)}">${esc(t)}</label>`;
+    }).join("");
+    ss.querySelectorAll('input[name="dt-ssf"]').forEach(r => r.onchange = () =>
+      guard(() => { prefs.saveFilter = r.value === "*" ? null : r.value; savePrefs(); reload(); }, renderFilters));
   }
+  // doc type: any, or one of the options (for every user)
+  if (prefs.docTypeFilter && !DOC_TYPES.includes(prefs.docTypeFilter)) prefs.docTypeFilter = null;
+  const dts = $("dt-dt-filter");
+  dts.innerHTML = [["*", "any"], ...DOC_TYPES.map(t => [t, t])].map(([v, t]) =>
+    `<option value="${esc(v)}" ${(prefs.docTypeFilter || "*") === v ? "selected" : ""}>${esc(t)}</option>`).join("");
+  dts.onchange = () => guard(() => { prefs.docTypeFilter = dts.value === "*" ? null : dts.value; savePrefs(); reload(); }, renderFilters);
   $("dt-anomaly-wrap").hidden = !state.seesAnomalies;
   $("dt-anomaly-only").checked = !!prefs.anomalyOnly;
-  $("dt-filter-row").classList.toggle("d-none", !showCodes && !state.seesAnomalies);
+  $("dt-filter-row").classList.remove("d-none");   // the doc type filter is for everyone
 }
 
 function matchesFilter(d) {
   // does a changed row still belong in this list? (prefix never changes)
   const code = d.process_code || "";
   if (!state.codes.includes(code)) return false;
-  if (prefs.pcFilter !== null && code !== prefs.pcFilter) return false;
+  if (prefs.pcFilter !== null && !anyCode() && code !== prefs.pcFilter) return false;
   if (!state.seesAnomalies && d.anomaly) return false;
   if (prefs.anomalyOnly && state.seesAnomalies && !d.anomaly) return false;
   if (prefs.pcFilter === "save" && prefs.saveFilter !== null && prefs.saveFilter !== undefined
       && (d.save_status || "") !== prefs.saveFilter) return false;
+  if (prefs.docTypeFilter && !(d.doc_type || []).includes(prefs.docTypeFilter)) return false;
   return true;
 }
 
@@ -342,7 +383,7 @@ function cell(d, key) {
   if (key === "last_updated") return `<td class="small" title="Created ${esc(fmtTime(d.created_at))}${d.updated_at ? ", updated " + esc(fmtTime(d.updated_at)) : ""} (UTC)">${esc(fmtTime(v))}</td>`;
   if (key === "filename") return `<td class="dt-mono small">${esc(v)}</td>`;
   if (key === "save_status") return `<td class="small" title="${esc(SAVE_STATUSES[v] || "")}">${esc(v)}</td>`;
-  if (key === "index_process_type") return `<td class="small">${esc(INDEX_PROCESS_TEXT[v] || v)}</td>`;
+  if (key === "index_process_type") return `<td class="small">${v ? esc(indexText(v)) : ""}</td>`;
   return `<td class="${def.cls || ""}">${esc(v)}</td>`;
 }
 
@@ -396,9 +437,10 @@ function renderGrid() {
 }
 function emptyText() {
   const where = normPrefix() ? ` under <code>${esc(normPrefix())}</code>` : "";
-  let code = prefs.pcFilter !== null ? ` with process code <code>${esc(codeName(prefs.pcFilter))}</code>` : "";
+  let code = prefs.pcFilter !== null && !anyCode() ? ` with process code <code>${esc(codeName(prefs.pcFilter))}</code>` : "";
   if (prefs.pcFilter === "save" && prefs.saveFilter !== null && prefs.saveFilter !== undefined)
     code += ` and save status <code>${esc(codeName(prefs.saveFilter))}</code>`;
+  if (prefs.docTypeFilter) code += ` and doc type <code>${esc(prefs.docTypeFilter)}</code>`;
   return `No documents${where}${code}${prefs.anomalyOnly && state.seesAnomalies ? " and an anomaly flag" : ""}.`;
 }
 function renderSummary() {
@@ -432,15 +474,20 @@ function pillsHtml(field, values, current) {
 function fld(field, label, body, hint = "") {
   return `<div class="dt-fld d-flex flex-column gap-1" data-fld="${field}"><div class="small fw-semibold">${label}</div>${body}${hint ? `<div class="form-text mt-0">${hint}</div>` : ""}</div>`;
 }
-const fieldTitle = f => ({doc_type: "Doc type", doc_structure: "Structure", doc_scope: "Scope", language: "Language", filename: "File name", index_process_type: "Indexing"})[f] || f;
+const fieldTitle = f => ({doc_type: "Doc type", doc_structure: "Structure", doc_scope: "Scope", language: "Language", filename: "File name", index_process_type: "Indexing", comments: "Comments"})[f] || f;
 // indexing is curated only while a save is pending (the server enforces it too)
 const indexingEditable = d => eff(d, "process_code") === "save" && d.save_status === "pending";
+// an empty indexing type reads "(blank)" everywhere
+const indexText = v => INDEX_PROCESS_TEXT[v] || (v ? v : "(blank)");
+// the dropdowns' value for "(blank)" ("" is "(leave as is)" in the batch editor)
+const INDEX_BLANK = "(blank)";
+const indexValue = v => v === INDEX_BLANK ? null : v;
 // a single-select dropdown; first = an extra first option, e.g. ["", "(leave as is)"]
 function indexingSelect(id, cur, first) {
-  const opts = [...(first ? [first] : []), ...Object.entries(INDEX_PROCESS_TEXT)];
-  if (!first && !cur) opts.unshift(["", "(not set)"]);
+  const opts = [...(first ? [first] : []), ...Object.entries(INDEX_PROCESS_TEXT), [INDEX_BLANK, "(blank)"]];
+  const sel = first ? (cur || "") : (cur || INDEX_BLANK);
   return `<select class="form-select form-select-sm w-auto" id="${id}" aria-label="Indexing">${opts.map(([v, t]) =>
-    `<option value="${esc(v)}" ${(cur || "") === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+    `<option value="${esc(v)}" ${sel === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
 }
 
 // ---------- toolbar (top of the grid) ----------
@@ -459,6 +506,20 @@ const TOOLBAR_ACTIONS = [
   {act: "schedule", label: `<i class="bi bi-cloud-upload"></i> Schedule for save`, cls: "btn-outline-success", title: "Let the uploader save it to the server"},
   {act: "unschedule", label: "Unschedule", cls: "btn-outline-secondary", title: "Back to pending, before the uploader takes it"},
 ];
+// The workflow stages, always on show so the chain stays visible from any
+// document; a stage that does not apply is greyed with a note saying when it
+// does (#177). Schedule/Unschedule stay contextual: they belong to the save
+// queue rather than to the stage chain, and only doc_admin ever sees them.
+const STAGE_ORDER = ["check", "review", "escalate", "reject", "defer", "postpone", "save"];
+const QUEUE_ACTIONS = ["schedule", "unschedule"];
+// why a greyed stage is out of reach. The server decides what applies (see
+// documents.CODE_ACTIONS); these strings only explain it.
+const WHEN_AVAILABLE = {
+  check:    "Available for a new document, or to send one back from reject, defer, postpone or save",
+  review:   "Available for a new document, or one at check",
+  escalate: "Available for a new document, or one at review",
+};
+
 // documents the buttons act on: the ticked rows, else the focused one
 function targets() {
   if (state.selected.size) return [...state.selected].map(docById).filter(Boolean);
@@ -472,15 +533,33 @@ function renderToolbar() {
   const docs = targets(), n = docs.length;
   const allow = (act, from) => n > 0 && docs.every(d => (d.actions || []).includes(act)
     && (!from || from.includes(eff(d, "process_code") || "")));
-  const btn = (act, cls, label, title) =>
-    `<button type="button" class="btn btn-sm ${cls}" data-act="${act}" title="${esc(title)}">${label}</button>`;
+  // off = greyed: shown, explained, but not clickable (the handler checks too)
+  const btn = (act, cls, label, title, off) =>
+    `<button type="button" class="btn btn-sm ${cls}${off ? " dt-off" : ""}" data-act="${act}"
+      ${off ? 'aria-disabled="true"' : ""} title="${esc(title)}">${label}</button>`;
+  // one button per stage: the wording that fits where the document is now
+  // ("Back to check" on a rejected one), else the plain forward wording
+  const variant = act => {
+    const all = TOOLBAR_ACTIONS.filter(a => a.act === act);
+    return all.find(a => allow(a.act, a.from)) || all[0];
+  };
+  // why a stage is greyed. With nothing selected the row is replaced by a
+  // message anyway, so there is no document to name.
+  const why = act => n !== 1 ? (n ? "Not available for every document you have ticked" : "")
+    : WHEN_AVAILABLE[act] || `Not available while this document is at ${codeName(eff(docs[0], "process_code"))}`;
+  const stages = STAGE_ORDER.filter(act => state.stageActions.includes(act)).map(act => {
+    const a = variant(act), on = allow(a.act, a.from);
+    return btn(a.act, a.cls, a.label, on ? (a.title || (PROCESS_CODES[act] || {}).d || "") : why(act), !on);
+  }).join("");
+  // the save queue's own moves, still only when they apply
+  const queue = TOOLBAR_ACTIONS.filter(a => QUEUE_ACTIONS.includes(a.act) && allow(a.act, a.from))
+    .map(a => btn(a.act, a.cls, a.label, a.title, false)).join("");
   const allFlagged = n > 0 && docs.every(d => eff(d, "anomaly"));
   $("dt-tb-actions").innerHTML = !n ? `<span class="small text-body-secondary">No document selected</span>`
-    : TOOLBAR_ACTIONS.filter(a => allow(a.act, a.from))
-        .map(a => btn(a.act, a.cls, a.label, a.title || (PROCESS_CODES[a.act] || {}).d || "")).join("")
+    : stages + queue
       + (allFlagged
-        ? btn("clear_anomaly", "btn-outline-danger", `<i class="bi bi-exclamation-triangle"></i> Clear anomaly`, "Clear the anomaly flag and anomaly comment")
-        : btn("anomaly", "btn-outline-danger", `<i class="bi bi-exclamation-triangle"></i> Flag anomaly`, "Flag as an anomaly and say why"));
+        ? btn("clear_anomaly", "btn-outline-danger", `<i class="bi bi-exclamation-triangle"></i> Clear anomaly`, "Clear the anomaly flag and anomaly comment", false)
+        : btn("anomaly", "btn-outline-danger", `<i class="bi bi-exclamation-triangle"></i> Flag anomaly`, "Flag as an anomaly and say why", false));
   const single = state.selected.size <= 1 && n === 1;
   const idx = single ? state.rows.findIndex(x => x.id === docs[0].id) : -1;
   const changes = dirty();
@@ -488,7 +567,10 @@ function renderToolbar() {
   $("dt-tb-revert").disabled = !changes;
   $("dt-tb-prev").disabled = !(single && (idx > 0 || (idx === 0 && state.page > 0)));
   $("dt-tb-next").disabled = !(single && idx >= 0 && (idx < state.rows.length - 1 || state.nextCursor));
-  $("dt-tb-actions").querySelectorAll("[data-act]").forEach(b => b.onclick = () => openAction(targets(), b.dataset.act));
+  $("dt-tb-actions").querySelectorAll("[data-act]").forEach(b => b.onclick = () => {
+    if (b.classList.contains("dt-off")) return;
+    openAction(targets(), b.dataset.act);
+  });
 }
 
 // Apply changes: show what will be saved, then save on confirm
@@ -501,13 +583,14 @@ function applyChanges() {
   }
   const withEdits = [...state.pending.keys()].map(docById).filter(Boolean);
   if (!withEdits.length) return render();
-  const show = v => Array.isArray(v) ? (v.length ? v.join(", ") : "(none)") : (v === "" || v === null || v === undefined ? "(empty)" : (INDEX_PROCESS_TEXT[v] || v));
+  const show = (f, v) => f === "index_process_type" ? indexText(v)
+    : Array.isArray(v) ? (v.length ? v.join(", ") : "(none)") : (v === "" || v === null || v === undefined ? "(empty)" : v);
   $("dt-apply-body").innerHTML = withEdits.map(d => {
     const p = state.pending.get(d.id), fields = CURATED.filter(f => f in p);
     return fields.map((f, i) => `<tr>
       ${i === 0 ? `<td class="dt-mono" rowspan="${fields.length}">${docNameHtml(d)}</td>` : ""}
       <td>${esc(fieldTitle(f))}</td>
-      <td><span class="text-body-secondary text-decoration-line-through">${esc(show(d[f]))}</span> &rarr; ${esc(show(p[f]))}</td></tr>`).join("");
+      <td class="${f === "comments" ? "dt-diff" : ""}"><span class="text-body-secondary text-decoration-line-through">${esc(show(f, d[f]))}</span> &rarr; ${esc(show(f, p[f]))}</td></tr>`).join("");
   }).join("");
   $("dt-apply-title").textContent = `Apply changes to ${withEdits.length} document${withEdits.length === 1 ? "" : "s"}?`;
   $("dt-apply-error").classList.add("d-none");
@@ -635,7 +718,6 @@ function renderEditor() {
         <div class="text-body-secondary">${esc(d.page_native_description)}</div>
         <div class="d-flex gap-3 flex-wrap text-body-secondary">${d.years ? `<span>${esc(d.years)}</span>` : ""}${d.page_count ? `<span>${d.page_count} pages</span>` : ""}<span>${fmtBytes(d.byte_size)}</span></div>
         ${detailHtml(d)}
-        ${d.comments ? `<div class="border-top pt-2 dt-ro-comments"><span class="dt-ro-k">Comments</span>${esc(d.comments)}</div>` : ""}
       </div>
       <div class="dt-curated"><div class="dt-curated-title">Curated information</div>
         ${fld("doc_type", "Doc type", pillsHtml("doc_type", DOC_TYPES, eff(d, "doc_type")))}
@@ -644,6 +726,7 @@ function renderEditor() {
         ${fld("language", "Language", pillsHtml("language", LANGUAGES, eff(d, "language")))}
         ${fld("filename", "File name", `<input class="form-control form-control-sm dt-mono" id="dt-ed-filename" value="${esc(eff(d, "filename"))}">`)}
         ${indexingEditable(d) ? fld("index_process_type", "Indexing", indexingSelect("dt-ed-index", eff(d, "index_process_type")), "Can be changed until the save is scheduled.") : ""}
+        ${fld("comments", "Comments", `<textarea class="form-control form-control-sm dt-comments" id="dt-ed-comments" rows="4" placeholder="No comments yet">${esc(eff(d, "comments") || "")}</textarea>`, "The team's notes on this document. Actions add a stamped line here; you can edit or clear what is already there.")}
       </div>
       ${eff(d, "anomaly") ? `<div class="alert alert-warning py-2 mb-0 small"><i class="bi bi-exclamation-triangle-fill"></i> <strong>Anomaly:</strong> ${esc(eff(d, "anomaly_comment")) || "(no comment)"}</div>` : ""}
     </div>`;
@@ -662,8 +745,9 @@ function renderEditor() {
     after();
   });
   $("dt-ed-filename").oninput = e => { setField(d, "filename", e.target.value); after(); };
+  $("dt-ed-comments").oninput = e => { setField(d, "comments", e.target.value); after(); };
   const ix = $("dt-ed-index");
-  if (ix) ix.onchange = () => { if (ix.value) { setField(d, "index_process_type", ix.value); after(); } };
+  if (ix) ix.onchange = () => { setField(d, "index_process_type", indexValue(ix.value)); after(); };
   ed.querySelectorAll(".dt-open-page").forEach(a => a.onclick = e => {
     e.preventDefault();
     if (typeof load_page_by_title === "function") { load_page_by_title(a.dataset.title); show_tab("nav-browse-tab"); }
@@ -699,7 +783,7 @@ function applyBatch(docs) {
     Object.entries(m).forEach(([v, act]) => { cur = act === "add" ? (cur.includes(v) ? cur : [...cur, v]) : cur.filter(x => x !== v); });
     setField(d, f, cur);
   }));
-  if (b.index) docs.forEach(d => { if (indexingEditable(d)) setField(d, "index_process_type", b.index); });
+  if (b.index) docs.forEach(d => { if (indexingEditable(d)) setField(d, "index_process_type", indexValue(b.index)); });
 }
 function renderBatchEditor(ed) {
   const docs = [...state.selected].map(docById).filter(Boolean), n = docs.length, b = state.batch || (state.batch = newBatchDraft());
@@ -717,7 +801,7 @@ function renderBatchEditor(ed) {
   // indexing only when every selected document is a pending save
   const allPending = docs.every(indexingEditable);
   const idist = {};
-  docs.forEach(d => { const k = INDEX_PROCESS_TEXT[eff(d, "index_process_type")] || "(not set)"; idist[k] = (idist[k] || 0) + 1; });
+  docs.forEach(d => { const k = indexText(eff(d, "index_process_type")); idist[k] = (idist[k] || 0) + 1; });
   const indexNow = Object.entries(idist).map(([k, v]) => `${k} ${v}`).join(", ");
   ed.innerHTML = `
     <div class="card-header bg-body">
@@ -824,18 +908,22 @@ function openAction(docs, act) {
       + (from.includes("save") ? ` Nothing has been saved yet, so the save status and indexing choice are cleared.` : "");
   // pending curated edits are saved with the action
   if (state.batch && docs.length > 1) applyBatch(docs);
+  // comments can run long: this list only says what changes, the Apply
+  // changes dialog is where the whole old and new text is compared
+  const clip = t => { t = String(t ?? "").replace(/\s+/g, " ").trim(); return t.length > 70 ? t.slice(0, 70) + "..." : (t || "(empty)"); };
   const curated = docs.flatMap(d => {
     const p = state.pending.get(d.id) || {};
-    return CURATED.filter(f => f in p).map(f => `${one ? "" : esc(docName(d)) + " "}${fieldTitle(f)}: ${esc(Array.isArray(p[f]) ? (p[f].join(", ") || "(none)") : (INDEX_PROCESS_TEXT[p[f]] || p[f]))}`);
+    return CURATED.filter(f => f in p).map(f => `${one ? "" : esc(docName(d)) + " "}${fieldTitle(f)}: ${esc(f === "index_process_type" ? indexText(p[f]) : f === "comments" ? clip(p[f]) : Array.isArray(p[f]) ? (p[f].join(", ") || "(none)") : p[f])}`);
   });
   $("dt-action-changes").innerHTML = curated.length ? `<li class="list-unstyled">Curated changes saved with it:</li>` + curated.map(c => `<li>${c}</li>`).join("") : "";
   $("dt-action-changes").hidden = !curated.length;
   $("dt-action-text-label").textContent = isAnom ? "Anomaly comment" : "Comment";
   const t = $("dt-action-text");
   $("dt-action-index").value = "externally_indexed";   // default every time the dialog opens
-  // saving names the indexing choice in the stamp: "check -> save(not indexed)"
+  // saving names the indexing choice in the stamp: "check -> save(not indexed)",
+  // or "save(blank)" when the indexing is left blank
   const saveStamp = () => stamp(from.length === 1 ? from[0] : undefined,
-    `save(${(INDEX_PROCESS_TEXT[$("dt-action-index").value] || "").toLowerCase()})`);
+    `save(${(INDEX_PROCESS_TEXT[$("dt-action-index").value] || "blank").toLowerCase()})`);
   if (isAnom) {
     t.value = one ? (eff(one, "anomaly_comment") || "") : "";
     $("dt-action-text-hint").textContent = one ? "What is wrong with this document?" : `Sets the anomaly comment on all ${n}.`;
@@ -879,6 +967,7 @@ async function confirmAction() {
   // a comment that is only the untouched stamp still records who did what
   const comment = !isAnom && act !== "clear_anomaly" && text.trim() ? text.trim() : undefined;
   const body = isAnom ? {action: act, anomaly_comment: text.trim()}
+    // "" = the "(blank)" choice: the server saves with no indexing type
     : {action: act, ...(comment ? {comment} : {}), ...(act === "save" ? {index_process_type: $("dt-action-index").value} : {})};
   if (!$("dt-action-filename-row").hidden) {
     const name = $("dt-action-filename").value.trim();
@@ -1052,6 +1141,7 @@ async function start(opts = {}) {
   if (opts.prefix !== undefined) prefs.prefix = opts.prefix;
   if (opts.anomalies_only !== undefined) prefs.anomalyOnly = !!opts.anomalies_only;
   if (opts.process_code === "auto") {
+    prefs.docTypeFilter = null;   // a link shows the page's documents of any type
     // show the linked page's documents: take the process code of the first
     // one under the prefix (any code this user can see)
     try {

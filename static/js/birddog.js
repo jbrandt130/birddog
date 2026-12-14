@@ -45,7 +45,7 @@ const closed_icon = "bi-plus-circle-fill";
 const open_icon = "bi-dash-circle-fill";
 
 const ROOT_HUB_TITLE = "Архів:Архіви";
-const ROOT_HUB_LABEL = "HOME";
+const ROOT_HUB_LABEL = "Wiki-Archives";
 
 // ---------------------------------------------------------------------------
 // HELPER FUNCTIONS
@@ -68,15 +68,33 @@ function is_linked(item) {
         item.link.startsWith("/wiki/");
 }
 
+const _local_date_format = new Intl.DateTimeFormat('en-US', {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hour12: false, timeZoneName: 'short',
+});
+
 function format_date(mod_date, strip_time=false) {
     if (!mod_date)
         return '';
-    // UTC ISO8601, e.g. "2025-10-09T10:36:46Z" -> "2025-10-09 10:36:46"
+    // UTC ISO8601, e.g. "2025-10-09T10:36:46Z"
     if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(mod_date)) {
-        const result = mod_date.slice(0, -1).replace('T', ' ');
+        // exact UTC midnight is a date-only value (watch cutoffs, legacy
+        // dates): converting it would shift it to the previous day west of
+        // UTC, so show the date as stored
+        if (mod_date.endsWith('T00:00:00Z'))
+            return mod_date.slice(0, 10);
+        // issue #167: show wiki timestamps in the browser's local time zone,
+        // as Wikisource's History tab does, labeled with the zone so it
+        // can't be mistaken for UTC: "2025-10-09 06:36:46 EDT"
+        const parts = {};
+        for (const p of _local_date_format.formatToParts(new Date(mod_date)))
+            parts[p.type] = p.value;
+        const hour = parts.hour === '24' ? '00' : parts.hour;
+        const result = `${parts.year}-${parts.month}-${parts.day}`;
         if (strip_time)
-            return result.slice(0, 10);
-        return result.replace(/ 00:00:00$/, '');
+            return result;
+        return `${result} ${hour}:${parts.minute}:${parts.second} ${parts.timeZoneName}`;
     }
     // legacy "YYYY,MM,DD,HH:MM"
     const parsed = mod_date.split(',');
@@ -1091,6 +1109,10 @@ async function populate_archive_select() {
     function populate_archive_select_dropdown(archive_list) {
         archive_select.innerHTML = '<option value="-1" selected>Select an archive...</option>';
         archive_list.forEach((archive, index) => {
+            // a redirect entry has nothing of its own to browse; its target
+            // is listed under its own entry (value stays the index into the
+            // full list, which update_archive_select() relies on)
+            if (archive.redirect_to) return;
             const option = document.createElement('option');
             option.value = index;
             option.textContent = archive.label;
@@ -1142,9 +1164,19 @@ function render_archives_table() {
                    <i class="bi bi-arrow-up-square"></i>
                </button>`
             : '';
+        // redirect entries stay listed (greyed, with their target) so admins
+        // can see why they exist; clicking one opens the target page
+        const redirect_to = archive.redirect_to;
+        let title_cell = escape_attr(archive.title);
+        if (redirect_to) {
+            const target = find_archive(redirect_to);
+            const target_text = target ? `${target.label} (${redirect_to})` : redirect_to;
+            title_cell += `<br><span class="badge text-bg-secondary">redirect</span> &rarr; ${escape_attr(target_text)}`;
+        }
         const row = `
-            <tr data-title="${escape_attr(archive.title)}" style="cursor: pointer;" onclick="open_archive_row(this)">
-                <td style="word-break: break-word;">${escape_attr(archive.title)}</td>
+            <tr data-title="${escape_attr(archive.title)}" data-open-title="${escape_attr(redirect_to || archive.title)}"
+                class="${redirect_to ? 'text-body-secondary' : ''}" style="cursor: pointer;" onclick="open_archive_row(this)">
+                <td style="word-break: break-word;">${title_cell}</td>
                 <td style="word-break: break-word;">${label_cell}</td>
                 <td style="word-break: break-word;">${description_cell}</td>
                 <td>
@@ -1160,7 +1192,7 @@ function render_archives_table() {
 }
 
 function open_archive_row(row) {
-    const title = row.dataset.title;
+    const title = row.dataset.openTitle || row.dataset.title;
     load_page_by_title(title);
     show_tab('nav-browse-tab');
 }
@@ -1368,6 +1400,8 @@ async function populate_watchlist_archive_select(archives) {
         archive_select.appendChild(hub_option);
 
         archives.forEach(archive => {
+            // watching a redirect only covers the redirect page itself
+            if (archive.redirect_to) return;
             const option = document.createElement('option');
             option.value = archive.title;
             option.textContent = archive.label;

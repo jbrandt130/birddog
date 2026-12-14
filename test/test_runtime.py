@@ -102,6 +102,11 @@ class PageUpdateManagerHeartbeatMoveTests(unittest.TestCase):
         # the shared-local-cache contamination a chdir-based fixture risks
         # when tests run concurrently or the suite is invoked more than once
         manager._kv_store = SQLiteKeyValueStore(db_path=os.path.join(tmpdir.name, "kv.db"))
+        manager._last_redirect_sweep = None
+        # the hourly archive-root redirect sweep would otherwise call the wiki
+        patcher = mock.patch("birddog.runtime.sweep_archive_root_redirects", return_value=0)
+        self.mock_sweep = patcher.start()
+        self.addCleanup(patcher.stop)
         return manager
 
     def _seed_pending(self, manager, title, update):
@@ -152,6 +157,40 @@ class PageUpdateManagerHeartbeatMoveTests(unittest.TestCase):
         with mock.patch("birddog.runtime.remove_archive_root"):
             manager.heartbeat()
 
+        self.assertEqual(manager._kv_store.get_all(manager._PENDING_TITLE_UPDATES), [])
+
+
+    # -- archive-root redirect sweep (issue #173) --
+
+    def test_redirect_sweep_runs_on_first_heartbeat_then_hourly(self):
+        manager = self._manager()
+        with mock.patch("birddog.runtime.time.monotonic", return_value=1000.0):
+            manager.heartbeat()
+        self.assertEqual(self.mock_sweep.call_count, 1)
+
+        # a later heartbeat inside the hour skips it
+        with mock.patch("birddog.runtime.time.monotonic", return_value=1000.0 + 300):
+            manager.heartbeat()
+        self.assertEqual(self.mock_sweep.call_count, 1)
+
+        # once the hour has passed it runs again
+        with mock.patch("birddog.runtime.time.monotonic",
+                        return_value=1000.0 + manager._REDIRECT_SWEEP_INTERVAL):
+            manager.heartbeat()
+        self.assertEqual(self.mock_sweep.call_count, 2)
+
+    def test_redirect_sweep_failure_does_not_break_the_heartbeat(self):
+        manager = self._manager()
+        self.mock_sweep.side_effect = RuntimeError("API down")
+        title = "Архів:ДААРК/100/1/5"
+        self._seed_pending(manager, title, {
+            "timestamp": "2026-08-14T02:11:53Z",
+            "action": "delete",
+        })
+
+        manager.heartbeat()
+
+        self.mock_sweep.assert_called_once()
         self.assertEqual(manager._kv_store.get_all(manager._PENDING_TITLE_UPDATES), [])
 
 

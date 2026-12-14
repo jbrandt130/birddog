@@ -5,9 +5,10 @@ Common store support
 import os
 import time
 from abc import ABC, abstractmethod
+from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import Iterator, List, Tuple
 
 import sqlite3
 import boto3
@@ -653,8 +654,11 @@ class SQLiteKeyValueStore(AbstractKeyValueStore):
         os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
         self._init_db()
 
-    def _conn(self) -> sqlite3.Connection:
-        return sqlite3.connect(self._db_path)
+    @contextmanager
+    def _conn(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self._db_path)) as conn:
+            with conn:
+                yield conn
 
     def _init_db(self):
         with self._conn() as conn:

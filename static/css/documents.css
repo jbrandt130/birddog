@@ -65,9 +65,28 @@ body.dt-resizing, body.dt-resizing * { cursor: col-resize !important; user-selec
 #nav-documents .dt-curated-title { font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
   color: var(--bs-primary-text-emphasis); padding-left: 10px; }
 #nav-documents .dt-ro-k { display: block; font-size: .72rem; font-weight: 700; color: var(--bs-secondary-color); text-transform: uppercase; letter-spacing: .05em; }
-#nav-documents .dt-ro-comments { white-space: pre-wrap; }
-/* toolbar actions: at most five, sized to their labels so they fit one row */
+/* comments: curated in the editor, so the box needs room without swallowing it */
+#nav-documents .dt-comments { font-size: .82rem; min-height: 4.5rem; resize: vertical; }
+/* the Apply changes dialog shows comments as they are, line breaks and all */
+#dt-apply-modal .dt-diff { white-space: pre-wrap; }
+/* a stage that does not apply to the selected document: shown, so the
+   workflow stays visible, but faded and inert. Not Bootstrap's .disabled or
+   the disabled attribute: both drop pointer events, and the title is the
+   whole point, since it says when the stage does apply (#177). */
+#nav-documents .dt-tb-actions .btn.dt-off {
+  opacity: .45; cursor: default; box-shadow: none;
+  --bs-btn-hover-color: var(--bs-btn-color);
+  --bs-btn-hover-bg: transparent;
+  --bs-btn-hover-border-color: var(--bs-btn-border-color);
+  --bs-btn-active-color: var(--bs-btn-color);
+  --bs-btn-active-bg: transparent;
+  --bs-btn-active-border-color: var(--bs-btn-border-color);
+}
+/* toolbar actions: they wrap, so the whole chain fits however wide the panel */
 #nav-documents .dt-tb-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 2.6rem; }
+/* editing row: a footer, so Apply/Revert sit under the Curated information box
+   they act on (#178) and stay in view while the body scrolls */
+#nav-documents .dt-tb-edit { flex: 0 0 auto; padding: .5rem .75rem; }
 #nav-documents .dt-tb-actions .btn,
 #nav-documents .dt-tb-edit .btn { flex: 0 0 auto; white-space: nowrap; --bs-btn-padding-x: .45rem; --bs-btn-font-size: .8rem; }
 /* the editor's own content, below the toolbar; its card-body scrolls */
@@ -100,3 +119,8 @@ body.dt-resizing, body.dt-resizing * { cursor: col-resize !important; user-selec
 .dt-insp-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0 16px 16px; position: relative; }
 .dt-insp-stage img { max-width: 100%; max-height: 100%; object-fit: contain; background: #fff; box-shadow: 0 6px 30px rgba(0,0,0,.5); }
 .dt-insp-msg { position: absolute; font-size: .9rem; background: rgba(0,0,0,.6); padding: 6px 12px; border-radius: 6px; }
+
+/* process-code filter: tight toggle buttons acting as a radio group */
+#nav-documents .dt-pc-group .btn { --bs-btn-padding-y: .15rem; --bs-btn-padding-x: .5rem; --bs-btn-font-size: .8rem; }
+/* filter rows: one label column, so every row's controls start at the same x */
+#nav-documents .dt-filter-label { flex: 0 0 6.5rem; }

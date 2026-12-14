@@ -882,9 +882,11 @@ def list_documents(user):
             cursor=args.get('cursor') or None,
             limit=limit,
             with_total=None if total is None else _flag_arg('total'),
-            save_status=save_status),
+            save_status=save_status,
+            doc_type=args.get('doc_type') or None),      # absent: any doc type
         'process_codes': documents.visible_codes(privileges),
         'sees_anomalies': documents.sees_anomalies(privileges),
+        'stage_actions': documents.reachable_actions(privileges),
     })
 
 # Documents tab settings (columns, widths, sort, last filter): one JSON object
@@ -926,7 +928,8 @@ def update_documents(user):
             curated=data.get('curated'),
             comment=data.get('comment'),
             anomaly_comment=data.get('anomaly_comment'),
-            index_process_type=data.get('index_process_type') or documents.DEFAULT_INDEX_PROCESS_TYPE)
+            # missing: the default; "" or null: the Save dialog's "(blank)"
+            index_process_type=data.get('index_process_type', documents.DEFAULT_INDEX_PROCESS_TYPE))
         _logger.info(f"documents: {_hide(user.email)} {data.get('action') or 'edit'} "
                      f"{len(changed)} document(s)")
         return {'documents': changed}

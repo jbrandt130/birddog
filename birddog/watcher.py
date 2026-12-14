@@ -525,6 +525,21 @@ def check_watcher(email, archive_title, runtime, include, cutoff_date, exclude=N
             user = update.get("user", "")
             resolved_history = resolved_by_item.get(item, [])
             latest_resolved = resolved_history[-1]["modified"] if resolved_history else header["cutoff_date"]
+            # issue #167: an edit made before the user's latest resolve was
+            # already covered by it, even though that resolve recorded an
+            # older "modified" (the tracker hadn't surfaced this edit yet
+            # when the user resolved). Found 2026-11-27 on ДАМО/484/1: edit
+            # at 13:44:05, deep resolve at 13:44:19, then the next check
+            # re-raised the 13:44:05 edit as a new alert whose comparison
+            # baseline postdated it ("false change detection" popup).
+            # Full-precision compare: a legacy last_resolved has its seconds
+            # zeroed, which errs toward still alerting, never toward hiding.
+            # Only ordinary edits: delete/move events still need their
+            # bookkeeping below (retiring the item, flagging a moved watch).
+            latest_resolve_time = resolved_history[-1].get("last_resolved") if resolved_history else None
+            if (update.get("action") not in ("delete", "move")
+                    and latest_resolve_time and mod_date <= latest_resolve_time):
+                continue
             # compare to minute precision: legacy dates have their seconds
             # permanently zeroed, so a raw compare against a full-precision
             # live mod_date always reads as "newer" by a few seconds even

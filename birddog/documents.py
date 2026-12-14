@@ -19,9 +19,13 @@ are doc_admin's alone; plan_update() checks that explicitly as well. The
 server still checks that each document a request touches is one the user
 can see.
 
-Comments always append: request text is added on a new line after the
-document's current comments, never replacing them. The client prefills a
-stamp (see comment_stamp()) that the user may edit before submitting.
+Comments: an action's comment always appends, on a new line after the
+document's current comments. The client prefills a stamp (see
+comment_stamp()) that the user may edit before submitting. The comments
+field itself is also curated directly (user, 2026-12-10, issue #180), so a
+curator can correct or clear it; a request may carry both, in which case the
+appended text goes after the edited body. The client shows the old and new
+text side by side before saving, since an edit can drop someone else's note.
 """
 
 import hashlib
@@ -42,9 +46,15 @@ END_CODES = ("reject", "defer", "save")
 # anomaly is offered for every code on top of these. "check" from reject,
 # defer or postpone is shown as "Back to check". Only doc_admin sees
 # postponed documents, so postponing takes a document out of other users' lists.
+#
+# new and blank reach review and escalate directly (user, 2026-12-11): the
+# first pass is triage, so whoever works the new queue sends each document to
+# the stage it actually needs, rather than pushing everything through check
+# and making the checker move it on again. Only doc_admin sees new or blank,
+# so this widens nobody else's options.
 CODE_ACTIONS = {
-    BLANK:      ("check", "reject", "defer", "postpone", "save"),
-    "new":      ("check", "reject", "defer", "postpone", "save"),
+    BLANK:      ("check", "review", "escalate", "reject", "defer", "postpone", "save"),
+    "new":      ("check", "review", "escalate", "reject", "defer", "postpone", "save"),
     "check":    ("review", "reject", "defer", "postpone", "save"),
     "review":   ("escalate", "reject", "defer", "postpone", "save"),
     "escalate": ("reject", "defer", "postpone", "save"),
@@ -78,10 +88,21 @@ IMPLICIT_FILTERS = (
 # schedule/unschedule move it between pending and scheduled (the uploader
 # takes scheduled ones and sets complete, error or collision); error and
 # collision can be retried (after a filename change for a collision) or
-# rejected. Blank (imported, already saved) and complete offer nothing.
+# rejected. Complete offers nothing.
+#
+# Blank offers what pending does (user, 2026-12-10): it is an import's
+# unverified claim that the document was saved, and pending is that same claim
+# queued to be made true, so the moves are the same. Scheduling it is the way
+# to verify it - the uploader either puts the file on the repo and sets
+# complete itself, or reports a collision for someone to look at. There is
+# deliberately no action that writes "complete": only birddog finding the
+# document's bytes on the repo (see ftp.py link_policy_fields) or the uploader
+# putting them there may do that, never a person asserting it.
+#
 # Leaving save clears save_status and index_process_type.
 SAVE_STATUSES = ("pending", "scheduled", "error", "collision", "complete")
 SAVE_STATUS_ACTIONS = {
+    BLANK:       ("schedule", "check", "reject", "defer", "postpone"),
     "pending":   ("schedule", "check", "reject", "defer", "postpone"),
     "scheduled": ("unschedule",),
     "error":     ("schedule", "reject"),
@@ -91,7 +112,8 @@ SCHEDULE_ACTIONS = ("schedule", "unschedule")
 SCHEDULE_PRIVILEGES = ("doc_admin",)
 
 # how a saved document is to be indexed: the Save dialog's choice, written to
-# index_process_type; save_status "pending" marks the file for the upload
+# index_process_type; save_status "pending" marks the file for the upload.
+# The dialog may also leave it blank (None, shown as "(blank)").
 INDEX_PROCESS_TYPES = ("externally_indexed", "internally_indexed", "not_indexed")
 DEFAULT_INDEX_PROCESS_TYPE = "externally_indexed"
 
@@ -101,9 +123,10 @@ ANOMALY_PRIVILEGES = ("doc_escalate", "doc_admin")
 ANOMALY_ACTIONS = ("anomaly", "clear_anomaly")
 ACTIONS = ("check", "review", "escalate", "postpone") + END_CODES + SCHEDULE_ACTIONS + ANOMALY_ACTIONS
 
-# fields a user edits directly (process_code, anomaly and comments change
-# only through actions and appended comment text)
-CURATED_FIELDS = ("filename", "language", "doc_type", "doc_structure", "doc_scope", "index_process_type")
+# fields a user edits directly (process_code and anomaly change only through
+# actions)
+CURATED_FIELDS = ("filename", "language", "doc_type", "doc_structure", "doc_scope",
+                  "index_process_type", "comments")
 # curated only while a "save" document waits to be scheduled (user, 2026-11-28)
 PENDING_SAVE_FIELDS = ("index_process_type",)
 MULTI_FIELDS = ("language", "doc_type", "doc_structure", "doc_scope")
@@ -158,6 +181,24 @@ def visible_codes(privileges):
 def sees_anomalies(privileges):
     return any(p in ANOMALY_PRIVILEGES for p in _doc_privileges(privileges))
 
+def reachable_actions(privileges):
+    """
+    Actions the user could ever be offered, given the codes they can see.
+
+    The toolbar shows a button for each of these, greyed when it does not
+    apply to the document in hand, and leaves out the rest: a checker never
+    has a "review" document selected, so Escalate would be greyed forever and
+    only adds noise. Derived from CODE_ACTIONS so the rules stay in one place.
+    """
+    acts = set()
+    for code in visible_codes(privileges):
+        acts.update(CODE_ACTIONS.get(code, ()))
+        if code == "save":
+            # a save document's moves come from its save_status instead
+            for status_actions in SAVE_STATUS_ACTIONS.values():
+                acts.update(status_actions)
+    return [a for a in ACTIONS if a in acts]
+
 # ---------------------------------------------------------------------------
 # Listing: filters and sort
 # ---------------------------------------------------------------------------
@@ -178,11 +219,13 @@ def label_prefix_filter(prefix):
     return Or(("label", "eq", prefix), ("label", "startswith", prefix + "/"))
 
 def list_filter(privileges, process_code=None, label_prefix=None, anomalies_only=False,
-                save_status=None):
+                save_status=None, doc_type=None):
     """
     Filter for listing documents: the user's visibility rules combined with
     the filters they chose. process_code=None means every visible code;
-    save_status (one of SAVE_STATUSES or BLANK) narrows a "save" list.
+    save_status (one of SAVE_STATUSES or BLANK) narrows a "save" list;
+    doc_type (one option, e.g. "Vitals"; None = any) keeps documents whose
+    doc_type includes it.
 
     Raises DocumentAccessError if the user has no document privilege or asks
     for a process code or anomalies they cannot see, and DocumentError for a
@@ -211,6 +254,10 @@ def list_filter(privileges, process_code=None, label_prefix=None, anomalies_only
         conditions.append(("anomaly", "eq", True))
     elif not sees_anomalies(privileges):
         conditions.append(("anomaly", "eq", False))
+    if doc_type is not None:
+        if not isinstance(doc_type, str) or not doc_type.strip():
+            raise DocumentError(f"unknown doc_type: {doc_type!r}")
+        conditions.append(("doc_type", "has", doc_type))
     prefix = label_prefix_filter(label_prefix)
     if prefix:
         conditions.append(prefix)
@@ -301,7 +348,8 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
         comment:         text appended to comments (any request may carry one)
         anomaly_comment: required for the "anomaly" action; replaces the
                          anomaly comment
-        index_process_type: for "save": one of INDEX_PROCESS_TYPES
+        index_process_type: for "save": one of INDEX_PROCESS_TYPES, or None
+                         (or "") to leave it blank
 
     Returns {field: value} (empty if nothing changes). The caller adds the key.
 
@@ -316,7 +364,9 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
             continue
         if _code_of(doc) != "save" or doc.get("save_status") != "pending":
             raise DocumentError(f"{field} can only be changed while a save is pending")
-        if fields[field] not in INDEX_PROCESS_TYPES:
+        if fields[field] in (None, ""):
+            fields[field] = None            # "(blank)"
+        elif fields[field] not in INDEX_PROCESS_TYPES:
             raise DocumentError(f"unknown {field}: {fields[field]!r}")
 
     if action is not None:
@@ -344,14 +394,19 @@ def plan_update(doc, privileges, action=None, curated=None, comment=None,
                 # nothing was saved: the save settings go with the process code
                 fields.update(save_status=None, index_process_type=None)
             if action == "save":
-                if index_process_type not in INDEX_PROCESS_TYPES:
+                if index_process_type == "":
+                    index_process_type = None
+                if index_process_type is not None and index_process_type not in INDEX_PROCESS_TYPES:
                     raise DocumentError(f"unknown index_process_type: {index_process_type!r}")
                 fields.update(save_status="pending", index_process_type=index_process_type)
 
     if comment is not None and not isinstance(comment, str):
         raise DocumentError("comment must be text")
     if comment and comment.strip():
-        fields["comments"] = append_comment(doc.get("comments"), comment)
+        # a curated edit to comments in the same request is the base to append
+        # to, so the stamp lands after the edited text rather than dropping it
+        base = fields["comments"] if "comments" in fields else doc.get("comments")
+        fields["comments"] = append_comment(base, comment)
     return fields
 
 # ---------------------------------------------------------------------------
@@ -408,7 +463,8 @@ def _present(doc):
 
 def list_documents(db, privileges, process_code=None, label_prefix=None,
                    anomalies_only=False, sort="label", ascending=True,
-                   cursor=None, limit=MAX_PAGE, with_total=None, save_status=None):
+                   cursor=None, limit=MAX_PAGE, with_total=None, save_status=None,
+                   doc_type=None):
     """
     One page of the documents the user can see.
 
@@ -416,7 +472,8 @@ def list_documents(db, privileges, process_code=None, label_prefix=None,
     the first page (cursor None) unless with_total says otherwise, since it
     costs a second request and does not change while paging.
     """
-    where = list_filter(privileges, process_code, label_prefix, anomalies_only, save_status)
+    where = list_filter(privileges, process_code, label_prefix, anomalies_only, save_status,
+                        doc_type)
     limit = max(1, min(int(limit or MAX_PAGE), MAX_PAGE))
     records, next_cursor = db.scan(DOCUMENTS, limit=limit, cursor=cursor, where=where,
                                    sort=sort_spec(sort, ascending), fields=list(LIST_FIELDS))

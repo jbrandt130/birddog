@@ -84,13 +84,14 @@ class ConfigError(DatabaseError):
 #     is, isnot        value is None, True or False
 #     startswith       text prefix, case as stored
 #     blank, notblank  null or empty text; value must be None
+#     has              a multi-select field includes this one option (a string)
 #
 # System fields Id, CreatedAt and UpdatedAt can be used in filters and sorts.
 # A backend raises ValueError for a filter it cannot express (see the
 # backend's docs for the values it rejects).
 
 WHERE_OPS = ("eq", "neq", "lt", "le", "gt", "ge", "in", "is", "isnot",
-             "startswith", "blank", "notblank")
+             "startswith", "blank", "notblank", "has")
 
 class _WhereGroup:
     op = None
@@ -141,6 +142,8 @@ def validate_where(where):
         raise ValueError(f"operand for {op!r} must be None: {where!r}")
     if op in ("is", "isnot") and value not in (None, True, False):
         raise ValueError(f"operand for {op!r} must be None, True or False: {where!r}")
+    if op == "has" and not isinstance(value, str):
+        raise ValueError(f"operand for 'has' must be a string: {where!r}")
     if op == "startswith" and not isinstance(value, str):
         raise ValueError(f"operand for 'startswith' must be a string: {where!r}")
 
