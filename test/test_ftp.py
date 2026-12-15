@@ -24,7 +24,8 @@ from birddog.abstract_database import ConfigError
 from birddog import ftp
 from birddog.ftp import (
     FTPSiteManager, _join, _depth, _parent, _utc_mtime, _mtime_matches,
-    _load_ftp_config, _content_fp, _fp_ftp, _fp_wiki, _parse_wiki_page_url,
+    _load_ftp_config, _normalize_exclusions,
+    _content_fp, _fp_ftp, _fp_wiki, _parse_wiki_page_url,
     _bare_name, link_policy_fields,
 )
 
@@ -212,12 +213,14 @@ _ALL_PDF_PATHS = {
 _ALL_DIR_PATHS = {"/Berdichev", "/Odessa", "/Berdichev/sub"}
 
 
-def _make_tracker(db, tree):
+def _make_tracker(db, tree, exclude=None):
     """Construct an FTPSiteManager with config + connection stubbed out."""
     cfg = {
         "host": "h", "user": "u", "password": "pw-resolved", "port": 22,
         "heartbeat_interval": 60, "scan_batch": 50,
     }
+    if exclude is not None:
+        cfg["exclude_paths"] = exclude
     with patch.object(ftp, "_load_ftp_config", return_value=cfg):
         tracker = FTPSiteManager(db)
     sftp = FakeSFTP(tree)
@@ -365,6 +368,65 @@ class TestBootstrap(unittest.TestCase):
         _run_until_stable(tracker)
         self.assertNotIn("/.quarantine", tracker.fake.calls)
         self.assertNotIn("/.quarantine", db.rows)
+
+
+class TestExclusions(unittest.TestCase):
+    """resources/ftp_config.json "exclude_paths": directories birddog owns on
+    the repo (the upload test folder) rather than archival content."""
+
+    def test_normalize_accepts_every_spelling(self):
+        self.assertEqual(
+            _normalize_exclusions(["URD_Database_Test", "/URD_Database_Test/",
+                                   "/A/B/"]),
+            frozenset({"/URD_Database_Test", "/A/B"}),
+        )
+
+    def test_normalize_defaults_to_nothing(self):
+        self.assertEqual(_normalize_exclusions(None), frozenset())
+        self.assertEqual(_normalize_exclusions([]), frozenset())
+
+    def test_normalize_rejects_the_root(self):
+        for value in ("/", "", "   "):
+            with self.assertRaises(ConfigError):
+                _normalize_exclusions([value])
+
+    def test_no_exclusions_by_default(self):
+        tracker = _make_tracker(FakeDB(), _TREE)
+        self.assertEqual(tracker._excluded, frozenset())
+
+    def test_excluded_dir_is_never_listed_or_recorded(self):
+        tree = dict(_TREE)
+        tree["/"] = _TREE["/"] + [("URD_Database_Test", "dir", None, 150)]
+        tree["/URD_Database_Test"] = [("1-2-3.pdf", "file", 111, 500)]
+        db = FakeDB()
+        tracker = _make_tracker(db, tree, exclude=["URD_Database_Test"])
+        _run_until_stable(tracker)
+        self.assertNotIn("/URD_Database_Test", tracker.fake.calls)
+        self.assertNotIn("/URD_Database_Test", db.rows)
+        self.assertNotIn("/URD_Database_Test/1-2-3.pdf", db.rows)
+        # the rest of the tree is inventoried as usual
+        self.assertEqual(
+            {p for p, r in db.rows.items() if r["type"] == "file"}, _ALL_PDF_PATHS)
+
+    def test_rows_from_before_the_exclusion_are_pruned(self):
+        tree = dict(_TREE)
+        tree["/"] = _TREE["/"] + [("URD_Database_Test", "dir", None, 150)]
+        tree["/URD_Database_Test"] = [("1-2-3.pdf", "file", 111, 500)]
+
+        # sweep once with no exclusion configured, so the folder is inventoried
+        db = FakeDB()
+        _run_until_stable(_make_tracker(db, tree))
+        self.assertIn("/URD_Database_Test", db.rows)
+        self.assertIn("/URD_Database_Test/1-2-3.pdf", db.rows)
+
+        # the same table, now swept with the exclusion in place
+        tracker = _make_tracker(db, tree, exclude=["/URD_Database_Test"])
+        _run_until_stable(tracker)
+        self.assertNotIn("/URD_Database_Test", db.rows)
+        self.assertNotIn("/URD_Database_Test/1-2-3.pdf", db.rows)
+        self.assertNotIn("/URD_Database_Test", tracker.fake.calls)
+        self.assertEqual(
+            {p for p, r in db.rows.items() if r["type"] == "file"}, _ALL_PDF_PATHS)
 
 
 class TestFullWalk(unittest.TestCase):
