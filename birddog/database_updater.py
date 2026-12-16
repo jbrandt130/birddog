@@ -33,6 +33,7 @@ from birddog.utility import (
 from birddog.task import TaskManager
 from birddog.fetch import fetch_url
 from birddog.store import KeyValueStore
+from birddog.pending_updates import PendingPageUpdates
 from birddog.env import env_table_name
 
 from birddog.log import get_logger
@@ -2001,6 +2002,9 @@ class DatabaseUpdateManager(TaskManager):
         # for start_document_update(update_locations=True)
         self._location_manager = location_manager
         self._state_store = KeyValueStore(table_name=env_table_name("bd_db_update"))
+        # shared with PageUpdateManager: it adds titles, we retire them only
+        # once their subtask has actually completed
+        self._pending_page_updates = PendingPageUpdates()
         self._state_lock = threading.RLock()
         super().__init__("DatabaseUpdateManager")
         
@@ -2068,8 +2072,52 @@ class DatabaseUpdateManager(TaskManager):
         _logger.info(f"DatabaseUpdateManager: complete task {task_desc['task_id']}")
         # clean up update task progress state if present
         self._remove_state(task_desc["name"])
+        self._settle_pending_page_updates(subtasks, is_cancelled)
         if not is_cancelled:
             self._start_location_update(subtasks)
+
+    def _settle_pending_page_updates(self, subtasks, is_cancelled):
+        """Retire confirmed page titles; leave failed ones pending for retry.
+
+        This is the half of the fix that lives on the worker side: a title
+        stays in the pending set until its own subtask reports "completed",
+        so a batch lost to an unreachable database comes back round on a
+        later PageUpdateManager heartbeat rather than being dropped when the
+        task queue exhausts its retry cap.
+        """
+        done = []
+        failed = []
+        for subtask in subtasks:
+            payload = subtask.get("payload") or {}
+            if payload.get("kind") != self._PAGE_UPDATE_KIND:
+                continue
+            titles = payload.get("titles", [])
+            status = subtask.get("status")
+            if status == "completed" or is_cancelled:
+                # a cancel is deliberate -- don't keep retrying what the user
+                # asked us to stop
+                done.extend(titles)
+            elif status == "failed":
+                failed.extend(titles)
+
+        if done:
+            self._pending_page_updates.clear(done)
+        # a title can appear in both a completed and a failed batch of the
+        # same task; the completed one did the work, so don't count it against
+        # the title's retry budget
+        failed = [title for title in failed if title not in set(done)]
+        if failed:
+            still_pending, given_up = self._pending_page_updates.record_failure(failed)
+            if still_pending:
+                _logger.warning(
+                    f"DatabaseUpdateManager: {len(still_pending)} page update(s) failed, "
+                    f"left pending for retry: {still_pending}"
+                )
+            if given_up:
+                _logger.error(
+                    f"DatabaseUpdateManager: giving up on {len(given_up)} page update(s) "
+                    f"after repeated failures, database is now stale for: {given_up}"
+                )
 
     def _start_location_update(self, subtasks):
         # a doc update started with update_locations=True chains a location
