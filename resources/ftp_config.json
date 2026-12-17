@@ -3,6 +3,7 @@
     "user": "SFTP_USER",
     "password": "SFTP_PASSWORD",
     "port": 22,
+    "exclude_paths": ["/URD_Database_Test"],
     "heartbeat_interval": 600,
     "scan_batch": 50
 }

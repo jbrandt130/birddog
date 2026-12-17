@@ -13,7 +13,8 @@ skipped. Otherwise it issues one sftp.listdir_attr() call and collects a row per
 child entry (plus the directory's own row), then reconciles the table against
 the listing (marking rows for entries that no longer exist on the server). Only
 directories and PDF files are kept; dot-entries and every other file type
-(notably jpg) are ignored.
+(notably jpg) are ignored, as is any directory named in the "exclude_paths" of
+resources/ftp_config.json (see FTPSiteManager._is_excluded).
 
 Rows gathered from every directory in the batch are written in a single upsert,
 and stale rows removed in a single delete, at the end of the heartbeat - one
@@ -129,6 +130,26 @@ _ENV_CONFIG_KEYS        = ("user", "password")   # values name env vars
 # ---------------------------------------------------------------------------
 # Configuration
 
+def _normalize_exclusions(values):
+    """
+    Normalize the configured "exclude_paths" into a frozenset of absolute POSIX
+    directory paths, so "URD_Database_Test", "/URD_Database_Test" and
+    "/URD_Database_Test/" all name the same top-level directory.
+
+    The root is not an acceptable exclusion - it would silently disable the
+    whole sweep - so it is rejected rather than dropped.
+    """
+    paths = set()
+    for value in values or []:
+        path = "/" + str(value).strip().strip("/")
+        if path == "/":
+            raise ConfigError(
+                "ftp_config: exclude_paths may not contain the root directory"
+            )
+        paths.add(path)
+    return frozenset(paths)
+
+
 def _load_ftp_config(path=_FTP_CONFIG_PATH):
     """
     Load resources/ftp_config.json and resolve the credentials.
@@ -137,7 +158,9 @@ def _load_ftp_config(path=_FTP_CONFIG_PATH):
     actual credentials (SFTP_USER / SFTP_PASSWORD), so the secret never lands in
     a checked-in file and a credential rotation that also changes the account is
     a change of environment, not of code. "heartbeat_interval" and "scan_batch"
-    are optional and fall back to module defaults.
+    are optional and fall back to module defaults. "exclude_paths" is optional
+    too and defaults to none; see _normalize_exclusions and
+    FTPSiteManager._is_excluded.
     """
     with open(path, encoding="utf8") as f:
         cfg = json.load(f)
@@ -454,6 +477,9 @@ class FTPSiteManager(HeartbeatManager):
         self._config = _load_ftp_config(config_path)
         self._scan_batch = int(self._config["scan_batch"])
 
+        # directories the sweep must never inventory (see _is_excluded)
+        self._excluded = _normalize_exclusions(self._config.get("exclude_paths"))
+
         # opaque paging token into the "BD:Directories" view; None means "start at
         # the beginning" both on the very first heartbeat and after a full sweep.
         self._cursor = None
@@ -477,6 +503,10 @@ class FTPSiteManager(HeartbeatManager):
             f"interval={self._config['heartbeat_interval']}s batch={self._scan_batch} "
             f"link_batch={self._link_batch}"
         )
+        if self._excluded:
+            _logger.info(
+                "FTPSiteManager: excluding " + ", ".join(sorted(self._excluded))
+            )
         super().__init__(interval=float(self._config["heartbeat_interval"]))
 
     # -- SFTP connection ----------------------------------------------------
@@ -1084,6 +1114,38 @@ class FTPSiteManager(HeartbeatManager):
 
     # -- directory sync + prune -----------------------------------------
 
+    def _is_excluded(self, path):
+        """
+        True for a configured excluded directory and anything beneath it.
+
+        An exclusion is for a directory birddog itself owns on the repo rather
+        than archival content - notably the upload test folder. A PDF there
+        would be fingerprinted, linked to every byte-identical Document, and run
+        through the FTP link policy, which settles that Document's save state on
+        the evidence that its file is on the repo. A test upload is not that
+        evidence, so the sweep never looks inside.
+        """
+        for excluded in self._excluded:
+            if path == excluded or path.startswith(excluded + "/"):
+                return True
+        return False
+
+    def _excluded_prune(self, dirpath):
+        """
+        (path, Id) pairs taking an excluded directory and its subtree out of the
+        table. The listing skip in _sync_directory keeps new rows from
+        appearing; this clears rows inventoried before the exclusion was
+        configured, without waiting for the parent's next re-list.
+        """
+        pairs = self._subtree_pairs(dirpath)
+        for row in self._db.scan_all(
+            _FTP_TABLE,
+            where=("path", "eq", dirpath),
+            fields=["path", "Id"],
+        ):
+            pairs.append((row["path"], row["Id"]))
+        return pairs
+
     def _sync_directory(self, sftp, dirpath, known_mtime=None):
         """
         Reconcile one directory with the table. Returns
@@ -1096,6 +1158,13 @@ class FTPSiteManager(HeartbeatManager):
         on the next full re-list, when its own or a sibling's change triggers
         one.)
         """
+        if self._is_excluded(dirpath):
+            # a row left over from before the exclusion: never list it, and take
+            # it and its subtree out of the table. Once pruned it is gone from
+            # "BD:Directories", so this costs one sweep, not every sweep.
+            _logger.debug(f"FTPSiteManager: {dirpath} excluded - not listed")
+            return [], self._excluded_prune(dirpath), 1
+
         st = sftp.stat(dirpath)
         if known_mtime is not None and _mtime_matches(known_mtime, st.st_mtime):
             _logger.debug(f"FTPSiteManager: {dirpath} unchanged (mtime {known_mtime}) - skipping")
@@ -1143,6 +1212,10 @@ class FTPSiteManager(HeartbeatManager):
             if name in unrepresentable:
                 continue
             if stat.S_ISLNK(entry.st_mode):
+                continue
+            if self._is_excluded(_join(dirpath, name)):
+                # no row is created for it, so it is absent from kept_paths and
+                # _collect_prune clears any row an earlier sweep left behind.
                 continue
 
             is_dir = stat.S_ISDIR(entry.st_mode)

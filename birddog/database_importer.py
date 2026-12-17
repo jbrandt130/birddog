@@ -919,6 +919,10 @@ def _describe_excel_color(color, ignore_blue: bool, *, ignore_default_theme: boo
         and 0 <= value < len(indexed_colors)
     ):
         rgb = indexed_colors[value]
+    if color.type == "theme" and value == 0:
+        return None
+    if rgb and rgb[-6:].upper() == "FFFFFF":
+        return None
     if rgb and _is_neutral_or_near_black(rgb):
         return None
     if ignore_blue and (
@@ -2947,7 +2951,7 @@ def process_dir(dir_path, actually_write=True):
 #testing
 if __name__ == "__main__":
 #    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DAZHO-D-wiki-20261204.xlsx"
-    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DACHKO-D-wiki-20261201.xlsx"
-    import_spreadsheet(filepath, True)
-#    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
-#    process_dir(_dir_path)
+#    filepath = "C:/jewishGen/Import2DB/SourceSpreadsheets/All/DAOO-D-wiki-20261203.xlsx"
+#    import_spreadsheet(filepath, True)
+    _dir_path = r"C:\jewishGen\Import2DB\SourceSpreadsheets\Test"
+    process_dir(_dir_path)

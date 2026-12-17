@@ -1,0 +1,246 @@
+"""Tests for the pending-database-update set (and the two call sites that
+drive it), which keeps a page update from being dropped silently when the
+database is unreachable for longer than the task queue's retry budget.
+"""
+
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from birddog.database_updater import DatabaseUpdateManager
+from birddog.pending_updates import PendingPageUpdates, _MAX_REQUEUES, _NAMESPACE
+from birddog.runtime import PageUpdateManager
+from birddog.store import SQLiteKeyValueStore
+
+
+def _store(testcase):
+    tmpdir = tempfile.TemporaryDirectory()
+    testcase.addCleanup(tmpdir.cleanup)
+    return SQLiteKeyValueStore(db_path=os.path.join(tmpdir.name, "kv.db"))
+
+
+# ----------------------------------------------------------------------------
+# PendingPageUpdates
+
+class PendingPageUpdatesTests(unittest.TestCase):
+    def setUp(self):
+        self.kv = _store(self)
+        self.pending = PendingPageUpdates(self.kv)
+
+    def test_add_then_titles_round_trips(self):
+        self.pending.add(["A", "B"])
+        self.assertEqual(sorted(self.pending.titles()), ["A", "B"])
+
+    def test_titles_is_empty_to_start(self):
+        self.assertEqual(self.pending.titles(), [])
+
+    def test_clear_removes_only_named_titles(self):
+        self.pending.add(["A", "B"])
+        self.pending.clear(["A"])
+        self.assertEqual(self.pending.titles(), ["B"])
+
+    def test_clear_of_untracked_title_is_a_no_op(self):
+        self.pending.add(["A"])
+        self.pending.clear(["nope"])
+        self.assertEqual(self.pending.titles(), ["A"])
+
+    def test_failure_keeps_the_title_pending(self):
+        self.pending.add(["A"])
+        still_pending, given_up = self.pending.record_failure(["A"])
+        self.assertEqual(still_pending, ["A"])
+        self.assertEqual(given_up, [])
+        self.assertEqual(self.pending.titles(), ["A"])
+
+    def test_repeated_failure_eventually_gives_up(self):
+        self.pending.add(["A"])
+        for _ in range(_MAX_REQUEUES - 1):
+            still_pending, given_up = self.pending.record_failure(["A"])
+            self.assertEqual(still_pending, ["A"])
+            self.assertEqual(given_up, [])
+        still_pending, given_up = self.pending.record_failure(["A"])
+        self.assertEqual(still_pending, [])
+        self.assertEqual(given_up, ["A"])
+        self.assertEqual(self.pending.titles(), [])
+
+    def test_re_adding_does_not_reset_the_retry_budget(self):
+        # repeated wiki edits to a page that cannot be written must not let it
+        # retry forever
+        self.pending.add(["A"])
+        self.pending.record_failure(["A"])
+        self.pending.add(["A"])
+        entry = json.loads(self.kv.get(_NAMESPACE, "A"))
+        self.assertEqual(entry["requeues"], 1)
+
+    def test_failure_for_untracked_title_is_ignored(self):
+        # a manual /database_update isn't tracked here; nobody asked for a retry
+        still_pending, given_up = self.pending.record_failure(["manual"])
+        self.assertEqual(still_pending, [])
+        self.assertEqual(given_up, [])
+
+    def test_success_after_a_failure_clears_the_title(self):
+        self.pending.add(["A"])
+        self.pending.record_failure(["A"])
+        self.pending.clear(["A"])
+        self.assertEqual(self.pending.titles(), [])
+
+    def test_corrupt_entry_is_discarded_rather_than_raising(self):
+        self.kv.insert(_NAMESPACE, "A", "not json")
+        self.assertEqual(self.pending._entry("A"), None)
+        self.assertEqual(self.pending.titles(), [])
+
+
+# ----------------------------------------------------------------------------
+# DatabaseUpdateManager._settle_pending_page_updates
+
+class SettlePendingPageUpdatesTests(unittest.TestCase):
+    def setUp(self):
+        self.kv = _store(self)
+        self.pending = PendingPageUpdates(self.kv)
+        self.manager = DatabaseUpdateManager.__new__(DatabaseUpdateManager)
+        self.manager._pending_page_updates = self.pending
+
+    def _subtask(self, status, titles, kind=None):
+        return {
+            "status": status,
+            "payload": {
+                "kind": kind or DatabaseUpdateManager._PAGE_UPDATE_KIND,
+                "titles": titles,
+            },
+        }
+
+    def test_completed_subtask_retires_its_titles(self):
+        self.pending.add(["A", "B"])
+        self.manager._settle_pending_page_updates(
+            [self._subtask("completed", ["A"])], is_cancelled=False)
+        self.assertEqual(self.pending.titles(), ["B"])
+
+    def test_failed_subtask_leaves_its_titles_pending(self):
+        self.pending.add(["A"])
+        self.manager._settle_pending_page_updates(
+            [self._subtask("failed", ["A"])], is_cancelled=False)
+        self.assertEqual(self.pending.titles(), ["A"])
+
+    def test_failed_subtask_consumes_one_round_of_the_budget(self):
+        self.pending.add(["A"])
+        for _ in range(_MAX_REQUEUES):
+            self.manager._settle_pending_page_updates(
+                [self._subtask("failed", ["A"])], is_cancelled=False)
+        self.assertEqual(self.pending.titles(), [])
+
+    def test_title_completed_in_one_batch_is_not_penalised_by_another(self):
+        self.pending.add(["A"])
+        self.manager._settle_pending_page_updates([
+            self._subtask("completed", ["A"]),
+            self._subtask("failed", ["A"]),
+        ], is_cancelled=False)
+        self.assertEqual(self.pending.titles(), [])
+        # and it did not also burn a retry on the way out
+        self.assertEqual(self.pending._entry("A"), None)
+
+    def test_cancelled_task_retires_its_titles(self):
+        # a cancel is deliberate; don't keep retrying it
+        self.pending.add(["A"])
+        self.manager._settle_pending_page_updates(
+            [self._subtask("failed", ["A"])], is_cancelled=True)
+        self.assertEqual(self.pending.titles(), [])
+
+    def test_document_subtasks_are_ignored(self):
+        self.pending.add(["A"])
+        self.manager._settle_pending_page_updates(
+            [self._subtask("failed", ["A"], kind=DatabaseUpdateManager._DOC_UPDATE_KIND)],
+            is_cancelled=False)
+        self.assertEqual(self.pending.titles(), ["A"])
+        self.assertEqual(self.pending._entry("A")["requeues"], 0)
+
+
+# ----------------------------------------------------------------------------
+# PageUpdateManager.heartbeat() -- the re-issue half
+
+class _FakeLRU:
+    def __init__(self):
+        self.evicted = []
+
+    def evict(self, title, runtime):
+        self.evicted.append(title)
+
+
+class _FakeRuntime:
+    def __init__(self):
+        self.database_update_enabled = False
+        self.database_auto_update_enabled = True
+        self.page_lru = _FakeLRU()
+        self.update_calls = []
+
+    def update_to_database(self, titles, deep=False, update_locations=False):
+        self.update_calls.append(list(titles))
+
+    def lookup_by_title(self, title):
+        return None
+
+    def trim_logs(self):
+        pass
+
+
+class _NoOpTracker:
+    def refresh(self):
+        return {}
+
+
+class HeartbeatReissuesUnconfirmedTests(unittest.TestCase):
+    def setUp(self):
+        self.kv = _store(self)
+        self.manager = PageUpdateManager.__new__(PageUpdateManager)
+        self.manager._tracker = _NoOpTracker()
+        self.manager._runtime = _FakeRuntime()
+        self.manager._kv_store = self.kv
+        self.manager._pending_db_updates = PendingPageUpdates(self.kv)
+        self.manager._last_redirect_sweep = None
+        patcher = mock.patch("birddog.runtime.sweep_archive_root_redirects", return_value=0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _seed_pending_title(self, title):
+        self.manager._kv_store.insert(
+            self.manager._PENDING_TITLE_UPDATES, title,
+            json.dumps({"timestamp": "2026-12-16T06:00:00Z", "action": "edit"}))
+
+    def test_new_title_is_queued_and_tracked(self):
+        self._seed_pending_title("Архів:ДАЖО/1/90")
+        self.manager.heartbeat()
+        self.assertEqual(self.manager._runtime.update_calls, [["Архів:ДАЖО/1/90"]])
+        self.assertEqual(self.manager._pending_db_updates.titles(), ["Архів:ДАЖО/1/90"])
+
+    def test_unconfirmed_title_is_re_issued_on_a_later_heartbeat(self):
+        # this is the regression: the title's own pending entry is gone (the
+        # child-link work retired it), but the database write never landed
+        self._seed_pending_title("Архів:ДАЖО/1/90")
+        self.manager.heartbeat()
+        self.assertEqual(len(self.manager._runtime.update_calls), 1)
+
+        # nothing new from the wiki, and the title is no longer in the
+        # child-link pending list -- it must still go out again
+        self.assertEqual(
+            self.manager._kv_store.get_all(self.manager._PENDING_TITLE_UPDATES), [])
+        self.manager.heartbeat()
+        self.assertEqual(self.manager._runtime.update_calls,
+                         [["Архів:ДАЖО/1/90"], ["Архів:ДАЖО/1/90"]])
+
+    def test_confirmed_title_is_not_re_issued(self):
+        self._seed_pending_title("Архів:ДАЖО/1/90")
+        self.manager.heartbeat()
+        self.manager._pending_db_updates.clear(["Архів:ДАЖО/1/90"])
+        self.manager.heartbeat()
+        self.assertEqual(len(self.manager._runtime.update_calls), 1)
+
+    def test_nothing_queued_when_auto_update_is_disabled(self):
+        self.manager._runtime.database_auto_update_enabled = False
+        self._seed_pending_title("Архів:ДАЖО/1/90")
+        self.manager.heartbeat()
+        self.assertEqual(self.manager._runtime.update_calls, [])
+        self.assertEqual(self.manager._pending_db_updates.titles(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

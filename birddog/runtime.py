@@ -31,6 +31,7 @@ from birddog.tracker import (
 from birddog.translate import TranslationManager
 from birddog.excel import ExportManager
 from birddog.store import KeyValueStore
+from birddog.pending_updates import PendingPageUpdates
 from birddog.env import detect_environment
 from birddog.utility import HeartbeatManager
 from birddog.fetch import FetchUrlFailError
@@ -143,6 +144,9 @@ class PageUpdateManager(HeartbeatManager):
         self._runtime = runtime
         self._tracker = PageTracker()
         self._kv_store = KeyValueStore()
+        # titles handed to the database updater but not yet confirmed written;
+        # survives the updater failing, so an outage doesn't lose them
+        self._pending_db_updates = PendingPageUpdates(self._kv_store)
         self._last_redirect_sweep = None  # monotonic time; None = sweep on first heartbeat
         super().__init__(interval=PageUpdateManager._HEARTBEAT_INTERVAL)
 
@@ -182,10 +186,23 @@ class PageUpdateManager(HeartbeatManager):
         # extract pending updates as list of (title, update) pairs from kv store
         pending_updates = self._kv_store.get_all(self._PENDING_TITLE_UPDATES)
 
-        # update database if updater is active
-        if self._runtime.database_auto_update_enabled and pending_updates:
-            update_titles = [item[0] for item in pending_updates]
-            self._runtime.update_to_database(update_titles, deep=False)
+        # update database if updater is active.
+        #
+        # The titles go into their own pending set first, and we re-issue
+        # everything in that set -- not just this tick's titles.  The set is
+        # cleared by DatabaseUpdateManager only once a title's subtask has
+        # actually completed, so an update that died because the database was
+        # unreachable is retried on a later heartbeat instead of vanishing
+        # when the task queue hits its retry cap.  Clearing the pending entry
+        # below (the child-link work) says nothing about whether the database
+        # write landed, which is why that cannot be the signal here.
+        if self._runtime.database_auto_update_enabled:
+            if pending_updates:
+                self._pending_db_updates.add([item[0] for item in pending_updates])
+            unconfirmed = self._pending_db_updates.titles()
+            if unconfirmed:
+                _logger.info(f"PageUpdateManager: queueing database update for {len(unconfirmed)} title(s)")
+                self._runtime.update_to_database(unconfirmed, deep=False)
 
         error_count = 0
         for title, update in pending_updates:

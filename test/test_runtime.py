@@ -6,6 +6,7 @@ from unittest import mock
 
 from birddog.runtime import PageUpdateManager, Runtime
 from birddog.store import SQLiteKeyValueStore
+from birddog.pending_updates import PendingPageUpdates
 
 
 # ----------------------------------------------------------------------------
@@ -102,6 +103,7 @@ class PageUpdateManagerHeartbeatMoveTests(unittest.TestCase):
         # the shared-local-cache contamination a chdir-based fixture risks
         # when tests run concurrently or the suite is invoked more than once
         manager._kv_store = SQLiteKeyValueStore(db_path=os.path.join(tmpdir.name, "kv.db"))
+        manager._pending_db_updates = PendingPageUpdates(manager._kv_store)
         manager._last_redirect_sweep = None
         # the hourly archive-root redirect sweep would otherwise call the wiki
         patcher = mock.patch("birddog.runtime.sweep_archive_root_redirects", return_value=0)
