@@ -471,43 +471,13 @@ def _fp_wiki(page_url):
 
 # ---------------------------------------------------------------------------
 
-class FTPSiteManager(HeartbeatManager):
-    def __init__(self, db, config_path=_FTP_CONFIG_PATH):
-        self._db = db
-        self._config = _load_ftp_config(config_path)
-        self._scan_batch = int(self._config["scan_batch"])
-
-        # directories the sweep must never inventory (see _is_excluded)
-        self._excluded = _normalize_exclusions(self._config.get("exclude_paths"))
-
-        # opaque paging token into the "BD:Directories" view; None means "start at
-        # the beginning" both on the very first heartbeat and after a full sweep.
-        self._cursor = None
-
-        # per-sweep counters, for the "sweep complete" summary log
-        self._sweep_started_at = None
-        self._sweep_dirs = 0
-        self._sweep_written = 0
-        self._sweep_pruned = 0
-        self._sweep_skipped = 0
-
-        self._client = None    # paramiko.SSHClient
-        self._sftp = None      # paramiko.SFTPClient
-        self._connected_at = 0.0
-
-        # relation maintenance: match-check up to this many FTP rows per heartbeat
-        self._link_batch = int(self._config.get("link_batch", _FTP_DEFAULT_LINK_BATCH))
-
-        _logger.info(
-            f"FTPSiteManager: host={self._config['host']} "
-            f"interval={self._config['heartbeat_interval']}s batch={self._scan_batch} "
-            f"link_batch={self._link_batch}"
-        )
-        if self._excluded:
-            _logger.info(
-                "FTPSiteManager: excluding " + ", ".join(sorted(self._excluded))
-            )
-        super().__init__(interval=float(self._config["heartbeat_interval"]))
+class _SFTPConnectionMixin:
+    """
+    SFTP connection handling shared by FTPSiteManager and FTPSaveManager
+    (birddog/ftp_save.py). The host class must set self._config (from
+    _load_ftp_config) and initialise self._client = self._sftp = None and
+    self._connected_at = 0.0.
+    """
 
     # -- SFTP connection ----------------------------------------------------
 
@@ -540,7 +510,7 @@ class FTPSiteManager(HeartbeatManager):
             self._sftp = sftp
             self._connected_at = time.monotonic()
             _logger.info(
-                f"FTPSiteManager: connected to {self._config['host']}"
+                f"{type(self).__name__}: connected to {self._config['host']}"
                 + (f" (after {attempt} retr{'y' if attempt == 1 else 'ies'})"
                    if attempt else "")
             )
@@ -574,7 +544,7 @@ class FTPSiteManager(HeartbeatManager):
         if self._sftp is not None and (
             time.monotonic() - self._connected_at > _FTP_MAX_CONN_AGE
         ):
-            _logger.debug("FTPSiteManager: recycling aged SFTP connection")
+            _logger.debug(f"{type(self).__name__}: recycling aged SFTP connection")
             self._close_connection()
         if self._sftp is None:
             self._connect()
@@ -625,6 +595,45 @@ class FTPSiteManager(HeartbeatManager):
         if isinstance(exc, (FileNotFoundError, PermissionError)):
             return False
         return not self._connection_alive()
+
+
+class FTPSiteManager(_SFTPConnectionMixin, HeartbeatManager):
+    def __init__(self, db, config_path=_FTP_CONFIG_PATH):
+        self._db = db
+        self._config = _load_ftp_config(config_path)
+        self._scan_batch = int(self._config["scan_batch"])
+
+        # directories the sweep must never inventory (see _is_excluded)
+        self._excluded = _normalize_exclusions(self._config.get("exclude_paths"))
+
+        # opaque paging token into the "BD:Directories" view; None means "start at
+        # the beginning" both on the very first heartbeat and after a full sweep.
+        self._cursor = None
+
+        # per-sweep counters, for the "sweep complete" summary log
+        self._sweep_started_at = None
+        self._sweep_dirs = 0
+        self._sweep_written = 0
+        self._sweep_pruned = 0
+        self._sweep_skipped = 0
+
+        self._client = None    # paramiko.SSHClient
+        self._sftp = None      # paramiko.SFTPClient
+        self._connected_at = 0.0
+
+        # relation maintenance: match-check up to this many FTP rows per heartbeat
+        self._link_batch = int(self._config.get("link_batch", _FTP_DEFAULT_LINK_BATCH))
+
+        _logger.info(
+            f"FTPSiteManager: host={self._config['host']} "
+            f"interval={self._config['heartbeat_interval']}s batch={self._scan_batch} "
+            f"link_batch={self._link_batch}"
+        )
+        if self._excluded:
+            _logger.info(
+                "FTPSiteManager: excluding " + ", ".join(sorted(self._excluded))
+            )
+        super().__init__(interval=float(self._config["heartbeat_interval"]))
 
     def stop(self):
         super().stop()
