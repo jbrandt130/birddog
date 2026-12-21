@@ -96,19 +96,22 @@ def run_cycle(mgr, max_docs, log):
     """Run batches until the scheduled queue is empty, max_docs have been
     handled, or a batch makes no progress (everything left needs a retry)."""
     handled = 0
-    while not _stop.is_set() and handled < max_docs:
-        try:
-            counts = mgr.run_batch()
-        except Exception:
-            log.exception("ftp_save: batch failed")
-            break
-        finally:
-            mgr._close_connection()
-        done = sum(v for k, v in counts.items() if k != "retry")
-        handled += done
-        # a dry run leaves the queue unchanged, so the next batch would repeat this one
-        if done == 0 or mgr.dry_run:
-            break
+    try:
+        # one connection for the whole cycle (the server resets rapid
+        # reconnects); batches follow each other closely, so it doesn't idle
+        while not _stop.is_set() and handled < max_docs:
+            try:
+                counts = mgr.run_batch()
+            except Exception:
+                log.exception("ftp_save: batch failed")
+                break
+            done = sum(v for k, v in counts.items() if k != "retry")
+            handled += done
+            # a dry run leaves the queue unchanged, so the next batch would repeat this one
+            if done == 0 or mgr.dry_run:
+                break
+    finally:
+        mgr._close_connection()
     return handled
 
 

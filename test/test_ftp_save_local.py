@@ -18,6 +18,7 @@ Skipped unless BIRDDOG_NOCODB_ENV=LOCAL and NOCODB_API_TOKEN_LOCAL are set.
 """
 
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -103,9 +104,10 @@ class LocalNocoDBSaveTest(unittest.TestCase):
         return rows[0].get("save_status") if rows else None
 
     def run_manager(self, docs, sftp, dry_run=False):
-        with patch.object(ftp_save, "_load_ftp_config",
+        with tempfile.TemporaryDirectory() as scratch, \
+             patch.object(ftp_save, "_load_ftp_config",
                           return_value={"host": "fake-sftp", "user": "test", "port": 22,
-                                        "heartbeat_interval": 600}), \
+                                        "heartbeat_interval": 600, "scratch_dir": scratch}), \
              patch.object(FTPSaveManager, "_ensure_connection", return_value=sftp), \
              patch.object(FTPSaveManager, "_close_connection", return_value=None):
             mgr = FTPSaveManager(_OnlyThese(self.db, [d["url"] for d in docs]),

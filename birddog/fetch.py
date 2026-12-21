@@ -738,6 +738,19 @@ PROFILES: Dict[str, HostProfile] = {
         transient_cooldown_s=(0.5, 1.5),
         max_in_flight=2,
     ),
+    # JewishGen's SFTP server (the upload job, birddog/ftp_save.py): each
+    # stat / mkdir / upload / rename / remove / open counts as one request,
+    # and so does opening a connection. The server is a shared archive host
+    # that resets rapid reconnects, so stay slow, one request at a time, and
+    # back off hard when it struggles.
+    "sftp.jewishgen.org:sftp": HostProfile(
+        initial_rps=1.0, min_rps=0.1, max_rps=2.0, bucket_capacity=3.0,
+        ai_step=0.1, increase_every_s=30.0,
+        md_429=0.5, md_transient=0.7,
+        transient_cooldown_s=(1.0, 3.0),
+        burst_error_window_s=60.0, burst_error_threshold=3, burst_md=0.5, burst_cooldown_s=(10.0, 30.0),
+        max_in_flight=1,
+    ),
     "translation.googleapis.com:api": HostProfile(
         initial_rps=2.0, min_rps=0.2, max_rps=20.0, bucket_capacity=5.0,
         ai_step=0.25, increase_every_s=20.0,

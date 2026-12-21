@@ -27,7 +27,10 @@ For each scheduled Document the job:
     file (same size and content fingerprint - e.g. saved by hand earlier, or a
     previous run that died before recording its result), otherwise "collision".
     It never overwrites.
-  - downloads the file from the wiki to a temporary file, checking size and SHA-1
+  - checks the scratch folder has room for the file (plus a safety margin);
+    if not, sets error so the team can save it by hand
+  - downloads the file from the wiki into the scratch folder, checking size
+    and SHA-1, so nothing reaches the server until the whole file is verified
   - creates the archive folder if needed, uploads to "<target>.part", then
     renames to the target, so a partial upload never appears under the real name
   - writes the FTP Site row, links it to the Document, sets "complete"
@@ -36,10 +39,28 @@ for it). A transient failure (wiki or SFTP connection) leaves the row
 "scheduled" for the next run.
 
 Dry-run mode logs what would happen and changes nothing.
+
+Throttling: every request to the SFTP server (each stat, mkdir, upload,
+rename, remove or open, and each new connection) and every download from the
+wiki waits its turn in the app's shared throttle (birddog.fetch.THROTTLE,
+profiles "sftp.jewishgen.org:sftp" and "upload.wikimedia.org:api"), which
+also slows down when the server starts failing. On top of that: a pause
+between files (also across batches), batch and per-cycle limits, and one
+connection per cycle.
+
+Scratch folder: downloads go to a dedicated folder, not /tmp (the AWS host's
+/tmp is small): "scratch_dir" in resources/ftp_config.json, or the
+BIRDDOG_FTP_SCRATCH_DIR environment variable. A relative path is taken from
+the repo root. The folder must already exist. Leftover downloads from a run
+that crashed are removed on later runs; only this job's own files
+(bd_ftp_save_*) are ever touched, so the folder can be shared with other jobs
+such as format conversion.
 """
 
+import errno
 import hashlib
 import os
+import shutil
 import tempfile
 import time
 from pathlib import PurePosixPath
@@ -65,6 +86,8 @@ from birddog.ftp import (
     _utc_mtime,
     _wiki_file_info,
 )
+from birddog.abstract_database import ConfigError
+from birddog.fetch import THROTTLE
 from birddog.utility import HeartbeatManager
 from birddog.log import get_logger
 
@@ -86,10 +109,57 @@ _DEFAULT_BATCH       = 20       # documents saved per heartbeat
 _DEFAULT_PAUSE       = 2.0      # seconds between files
 _DOWNLOAD_TIMEOUT    = 60       # seconds, per read on the wiki download
 _DOWNLOAD_CHUNK      = 1 << 20
+
+_SCRATCH_ENV         = "BIRDDOG_FTP_SCRATCH_DIR"
+_SCRATCH_PREFIX      = "bd_ftp_save_"
+_DEFAULT_MIN_FREE_GB = 5        # scratch space always left free, beyond the file itself
+_STALE_SCRATCH_AGE   = 6 * 3600 # seconds; older bd_ftp_save_* files are leftovers
+_REPO_ROOT           = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _USER_AGENT          = "BirddogBot/1.0 (non-commercial research, contact: birddogpound@gmail.com)"
 
 # characters not allowed in a target folder or file name
 _BAD_NAME_CHARS = set('/\\:*?"<>|') | {chr(c) for c in range(32)}
+
+
+def _sftp_not_found(e):
+    """True for the "nothing there" answers, which say nothing about load."""
+    if isinstance(e, FileNotFoundError) or getattr(e, "errno", None) == 2:
+        return True
+    return (isinstance(e, OSError) and getattr(e, "errno", None) is None
+            and str(e).lower().startswith("folder not found"))
+
+
+class _ThrottledSFTP:
+    """
+    An SFTP client whose every call waits for the shared throttle first, so a
+    run can never fire requests at the server faster than its profile allows.
+    "Not found" answers count as normal; other errors are reported, which
+    makes the throttle back off. Attributes that aren't methods pass through.
+    """
+    def __init__(self, sftp, key):
+        self._sftp = sftp
+        self._key = key
+
+    def __getattr__(self, name):
+        attr = getattr(self._sftp, name)
+        if not callable(attr):
+            return attr
+
+        def call(*args, **kwargs):
+            with THROTTLE.acquire(self._key):
+                try:
+                    result = attr(*args, **kwargs)
+                except Exception as e:
+                    if _sftp_not_found(e):
+                        THROTTLE.report_http(self._key, 200)
+                    elif isinstance(e, PermissionError):
+                        THROTTLE.report_http(self._key, 403)
+                    else:
+                        THROTTLE.report_exception(self._key)
+                    raise
+            THROTTLE.report_http(self._key, 200)
+            return result
+        return call
 
 
 class SavePathError(ValueError):
@@ -98,6 +168,23 @@ class SavePathError(ValueError):
 
 class _Transient(Exception):
     """A failure worth retrying next run; the row stays "scheduled"."""
+
+
+def scratch_dir_from(config):
+    """
+    The scratch folder for downloads: $BIRDDOG_FTP_SCRATCH_DIR, else the
+    config's "scratch_dir"; relative paths are taken from the repo root.
+    Raises ConfigError when neither is set or the folder doesn't exist - it
+    is never created here, so a typo can't scatter files somewhere unexpected.
+    """
+    path = (os.environ.get(_SCRATCH_ENV) or config.get("scratch_dir") or "").strip()
+    if not path:
+        raise ConfigError(
+            f"ftp_config: set \"scratch_dir\" (or {_SCRATCH_ENV}) to a folder for downloads")
+    path = os.path.abspath(os.path.join(_REPO_ROOT, os.path.expanduser(path)))
+    if not os.path.isdir(path):
+        raise ConfigError(f"scratch folder {path} does not exist; create it first")
+    return path
 
 
 # ---------------------------------------------------------------------------
@@ -160,15 +247,20 @@ class FTPSaveManager(_SFTPConnectionMixin, HeartbeatManager):
         self._db = db
         self._root = normalize_root(root)
         self._config = _load_ftp_config(config_path)
+        self._scratch = scratch_dir_from(self._config)
+        self._min_free = int(float(self._config.get("scratch_min_free_gb", _DEFAULT_MIN_FREE_GB))
+                             * (1 << 30))
         self._dry_run = dry_run
         self._batch = int(batch)
         self._pause = float(pause)
+        self._throttle_key = f"{self._config['host']}:sftp"
+        self._last_file_at = None   # monotonic time the last file finished
         self._client = None
         self._sftp = None
         self._connected_at = 0.0
         _logger.info(
             f"FTPSaveManager: host={self._config['host']} batch={self._batch} "
-            f"dry_run={self._dry_run} root={self._root}"
+            f"dry_run={self._dry_run} root={self._root} scratch={self._scratch}"
         )
         super().__init__(interval=float(self._config["heartbeat_interval"]))
 
@@ -179,6 +271,24 @@ class FTPSaveManager(_SFTPConnectionMixin, HeartbeatManager):
     @property
     def dry_run(self):
         return self._dry_run
+
+    def _connect(self):
+        # a new connection counts as a request too: the server resets rapid
+        # reconnects (the mixin also retries with its own backoff)
+        with THROTTLE.acquire(self._throttle_key):
+            try:
+                super()._connect()
+            except Exception:
+                THROTTLE.report_exception(self._throttle_key)
+                raise
+        THROTTLE.report_http(self._throttle_key, 200)
+
+    def _wait_between_files(self):
+        """The pause between two files, also across batches and runs."""
+        if self._pause and self._last_file_at is not None:
+            wait = self._pause - (time.monotonic() - self._last_file_at)
+            if wait > 0:
+                time.sleep(wait)
 
     def stop(self):
         super().stop()
@@ -204,6 +314,7 @@ class FTPSaveManager(_SFTPConnectionMixin, HeartbeatManager):
                   "retry": 0, "dry_run": 0}
         if self._db is None:
             return counts
+        self._remove_stale_scratch()
 
         try:
             docs, _ = self._db.scan(
@@ -217,15 +328,14 @@ class FTPSaveManager(_SFTPConnectionMixin, HeartbeatManager):
             return counts
 
         try:
-            sftp = self._ensure_connection()
+            sftp = _ThrottledSFTP(self._ensure_connection(), self._throttle_key)
         except Exception as e:
             _logger.warning(f"FTPSaveManager: SFTP connect failed: {e}")
             counts["retry"] += len(docs)
             return counts
 
         for i, doc in enumerate(docs):
-            if i and self._pause:
-                time.sleep(self._pause)
+            self._wait_between_files()
             try:
                 outcome = self._save_one(sftp, doc)
             except (OSError, paramiko.SSHException, EOFError) as e:
@@ -238,6 +348,8 @@ class FTPSaveManager(_SFTPConnectionMixin, HeartbeatManager):
                     counts["retry"] += len(docs) - i
                     break
                 outcome = self._finish(doc, STATUS_ERROR, f"SFTP error: {e}")
+            finally:
+                self._last_file_at = time.monotonic()
             counts[outcome] += 1
 
         _logger.info(
@@ -287,6 +399,13 @@ class FTPSaveManager(_SFTPConnectionMixin, HeartbeatManager):
         existing = self._stat(sftp, path)
         if existing is not None:
             return self._handle_existing(sftp, doc, path, existing)
+
+        free = shutil.disk_usage(self._scratch).free
+        if size + self._min_free > free:
+            return self._finish(
+                doc, STATUS_ERROR,
+                f"not enough scratch space for {_gb(size)} (free {_gb(free)}, keeping "
+                f"{_gb(self._min_free)} spare); save this file by hand")
 
         if self._dry_run:
             _logger.info(f"[dry run] FTPSaveManager: would save {url} ({size} bytes) to {path}")
@@ -373,18 +492,24 @@ class FTPSaveManager(_SFTPConnectionMixin, HeartbeatManager):
 
     def _download(self, direct_url, size, sha1):
         """
-        Stream the wiki file to a temporary file. Returns (tmp_path, content_fp).
-        Raises _Transient for network failures, ValueError if the file doesn't
-        match the size / SHA-1 the wiki reported.
+        Stream the wiki file to a file in the scratch folder. Returns
+        (tmp_path, content_fp). Raises _Transient for network failures,
+        ValueError if the file doesn't match the size / SHA-1 the wiki reported
+        or the scratch folder fills up. The file is removed on any failure.
         """
-        fd, tmp = tempfile.mkstemp(prefix="bd_ftp_save_", suffix=".pdf")
+        fd, tmp = tempfile.mkstemp(prefix=_SCRATCH_PREFIX, suffix=".pdf", dir=self._scratch)
         digest = hashlib.sha1()
         written = 0
         ok = False
         try:
             try:
-                with requests.get(direct_url, stream=True, timeout=_DOWNLOAD_TIMEOUT,
+                # the shared throttle's upload.wikimedia.org profile, held for
+                # the whole download so files come down one or two at a time
+                with THROTTLE.acquire(direct_url), \
+                     requests.get(direct_url, stream=True, timeout=_DOWNLOAD_TIMEOUT,
                                   headers={"User-Agent": _USER_AGENT}) as resp:
+                    THROTTLE.report_http(direct_url, resp.status_code,
+                                         getattr(resp, "headers", None))
                     if resp.status_code in (429,) or resp.status_code >= 500:
                         raise _Transient(f"HTTP {resp.status_code}")
                     if resp.status_code != 200:
@@ -396,7 +521,12 @@ class FTPSaveManager(_SFTPConnectionMixin, HeartbeatManager):
                             digest.update(chunk)
                             written += len(chunk)
             except requests.exceptions.RequestException as e:
+                THROTTLE.report_exception(direct_url)
                 raise _Transient(str(e)) from e
+            except OSError as e:
+                if e.errno == errno.ENOSPC:
+                    raise ValueError("scratch folder ran out of space during the download") from e
+                raise
             if written != size:
                 raise ValueError(f"downloaded {written} bytes, wiki reports {size}")
             if sha1 and digest.hexdigest() != sha1:
@@ -412,6 +542,27 @@ class FTPSaveManager(_SFTPConnectionMixin, HeartbeatManager):
                     os.unlink(tmp)
                 except OSError:
                     pass
+
+    def _remove_stale_scratch(self):
+        """Delete this job's downloads left behind by a run that crashed. Only
+        old files are removed, so a second copy of the job running at the same
+        time (e.g. --stage and --prod) keeps its file."""
+        cutoff = time.time() - _STALE_SCRATCH_AGE
+        try:
+            names = os.listdir(self._scratch)
+        except OSError as e:
+            _logger.warning(f"FTPSaveManager: can't list scratch folder {self._scratch}: {e}")
+            return
+        for name in names:
+            if not name.startswith(_SCRATCH_PREFIX):
+                continue
+            full = os.path.join(self._scratch, name)
+            try:
+                if os.path.isfile(full) and os.path.getmtime(full) < cutoff:
+                    os.unlink(full)
+                    _logger.info(f"FTPSaveManager: removed leftover download {full}")
+            except OSError as e:
+                _logger.warning(f"FTPSaveManager: can't remove {full}: {e}")
 
     def _record_ftp_row(self, doc, path, size, mtime, fp):
         """Write the FTP Site row for a saved file and link it to the Document."""
@@ -432,6 +583,10 @@ class FTPSaveManager(_SFTPConnectionMixin, HeartbeatManager):
             current = set(self._db.get_links(_FTP_TABLE, _FTP_LINK_FIELD, row_id))
             if doc["Id"] not in current:
                 self._db.create_links(_FTP_TABLE, _FTP_LINK_FIELD, row_id, [doc["Id"]])
+
+
+def _gb(n):
+    return f"{n / (1 << 30):.1f} GB"
 
 
 def _local_fp(path, size):

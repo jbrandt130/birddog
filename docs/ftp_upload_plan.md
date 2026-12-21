@@ -62,12 +62,15 @@ Checks before saving; any failure sets `save_status = error`:
    4. **A file already exists at the target path:**
       - the same file (same size and content fingerprint as the wiki's), e.g. saved by hand earlier or by a run that stopped before recording it: sets **`complete`** ("already on server") and links it;
       - a different file: sets **`collision`**. It never overwrites.
-   5. Downloads the file from the wiki into a temporary file, checking size and SHA-1 against what the wiki reports.
-   6. Creates the archive folder on the server if it's missing.
-   7. Uploads as `<target>.part`, then renames it to the target name, so a half-finished upload never appears under the real name.
-   8. Writes the FTP Site row and links it to the Document straight away (the fingerprint is already known), then sets **`complete`**.
-   9. Any other failure sets **`error`**.
+   5. **Checks there's room** in the scratch folder for the file plus a safety margin (5 GB by default). If not, sets `error` ("not enough scratch space … save this file by hand") without downloading anything.
+   6. Downloads the file from the wiki into the scratch folder, checking size and SHA-1 against what the wiki reports, so nothing reaches the server until the whole file has been verified. The download is deleted afterwards, and on any failure.
+   7. Creates the archive folder on the server if it's missing.
+   8. Uploads as `<target>.part`, then renames it to the target name, so a half-finished upload never appears under the real name.
+   9. Writes the FTP Site row and links it to the Document straight away (the fingerprint is already known), then sets **`complete`**.
+   10. Any other failure sets **`error`**.
 3. A temporary problem (the wiki not answering, a dropped SFTP connection) leaves the document `scheduled` for the next run.
+
+**Scratch folder:** downloads go to a dedicated folder, not `/tmp`, because the AWS instance's `/tmp` is small. It's set by `"scratch_dir"` in `resources/ftp_config.json` (default `var/ftp_scratch`, inside the repo and ignored by git), or by the `BIRDDOG_FTP_SCRATCH_DIR` environment variable, which wins. A relative path is taken from the repo root. The folder must already exist: the job won't start without it, and never creates it. `"scratch_min_free_gb"` (default 5) is the space always left free, so a large file can't fill the volume the app runs on. The job only touches its own files (`bd_ftp_save_*`), and removes any of them older than 6 hours, left by a run that crashed, so the folder can be shared with other jobs such as format conversion later.
 
 **Error reasons** are written to the job's log only: Documents has no field for them, and status writes contain just `url` and `save_status`. If doc_admins need to see reasons in the Documents tab, the reason could be appended to `comments`; check with the Documents tab's author first, since that tab manages `comments` too.
 
@@ -95,12 +98,15 @@ Options: `--interval` (seconds between cycles, default 3600), `--max` (documents
 
 - **Dry-run mode** (`--dry-run`) logs what would be saved and the target paths, and writes nothing to the database or the server. Run it first and have someone check the paths.
 - **Never overwrite:** a different existing file is always a `collision`. The upload is also re-checked just before the rename.
-- **Limits:** documents per batch and per cycle, and a 2-second pause between files.
+- **Request throttling:** every request to the SFTP server (each stat, mkdir, upload, rename, remove or file open, and each new connection) waits its turn in the app's shared throttle, `birddog.fetch.THROTTLE`, under a new `sftp.jewishgen.org:sftp` profile: one request at a time, about 1 per second (at most 2), and slower after errors, with longer cooldowns when errors come in a burst. "Not found" answers count as normal. Downloads from the wiki now use the existing `upload.wikimedia.org:api` profile too; before, they bypassed it. The throttle's periodic report in the log shows both.
+- **Limits:** documents per batch and per cycle, and a 2-second pause between files, which now also applies between batches.
+- **One connection per cycle**, rather than one per batch, because the server resets rapid reconnects.
+- The throttle works within one process. Two copies of the job running at once (say `--stage` and `--prod`) would each keep to the limit separately.
 - **A summary after each batch** (complete, error, collision, retry) in the log. Email isn't built.
 
 ## 5. Tests
 
-`test/test_ftp_save.py`, unit tests against a fake SFTP server, database and wiki: the path rule (the DACHKO example, overridden filenames, `.pdf.pdf`, bad characters, Cyrillic), saving and linking, large-file fingerprints, `pending` and blank documents left alone, status writes containing only `save_status`, collisions, identical existing files, non-PDF sources, files gone from the wiki, a wiki outage, a dropped connection, two documents with the same target, dry-run, a missing archive folder, the test folder default (only `--prod` reaches the live folders), and the download checks.
+`test/test_ftp_save.py`, unit tests against a fake SFTP server, database and wiki: the path rule (the DACHKO example, overridden filenames, `.pdf.pdf`, bad characters, Cyrillic), saving and linking, large-file fingerprints, `pending` and blank documents left alone, status writes containing only `save_status`, collisions, identical existing files, non-PDF sources, files gone from the wiki, a wiki outage, a dropped connection, two documents with the same target, dry-run, the scratch folder (required and never created, the environment variable, the free-space check and its margin, disk full during a download, leftover cleanup that spares recent and other jobs' files), downloads checked against the real download code with the network blocked, request throttling (every SFTP call and each connection takes a turn, "not found" isn't counted as a failure, the wiki download uses its profile, the pause between batches, and the real throttle spacing calls out), a missing archive folder, the test folder default (only `--prod` reaches the live folders), and the download checks.
 
 ## 6. Related fix (not done)
 
@@ -109,6 +115,7 @@ Close the same-size gap in the existing matching: wipe an FTP file's saved finge
 ## 7. Changes to existing code
 
 - **`birddog/ftp.py`:** the SFTP connection methods (`_connect`, `_open_client`, `_ensure_connection`, `_close_connection`, `_connection_alive`, `_is_transport_error`) moved unchanged from `FTPSiteManager` into a shared `_SFTPConnectionMixin`, used by both jobs. The existing `test/test_ftp.py` passes unchanged.
+- **`birddog/fetch.py`:** one new throttle profile, `sftp.jewishgen.org:sftp`. Nothing else in that file changes.
 - Nothing else. The job calls existing code as is: the database layer (`scan`, `write`, `get_links`, `create_links`) and, from `birddog/ftp.py`, `_load_ftp_config`, `_wiki_file_info`, `_fp_ftp`, `_fp_wiki` and `_content_fp`.
 
 **Interactions that need no change**
@@ -120,9 +127,10 @@ Close the same-size gap in the existing matching: wipe an FTP file's saved finge
 
 ## 8. Before the first real run
 
-1. An SFTP account with permission to write files. `resources/ftp_config.json` currently has the account used for the inventory sweep, which may not be allowed to write.
-2. A dry run against staging, with the target paths checked by someone who knows the folder layout.
-3. A decision on where the job runs (cron / launchd on a server, or by hand).
+1. A scratch folder on the AWS instance, on the root volume (about 26 GB free), created by whoever runs the server and writable by the job; set `scratch_dir` or `BIRDDOG_FTP_SCRATCH_DIR` to it.
+2. An SFTP account with permission to write files. `resources/ftp_config.json` currently has the account used for the inventory sweep, which may not be allowed to write.
+3. A dry run against staging, with the target paths checked by someone who knows the folder layout.
+4. A decision on where the job runs (cron / launchd on a server, or by hand).
 
 ## 9. Later: format conversion
 

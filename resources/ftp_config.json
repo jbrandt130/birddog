@@ -5,5 +5,7 @@
     "port": 22,
     "exclude_paths": ["/URD_Database_Test"],
     "heartbeat_interval": 600,
-    "scan_batch": 50
+    "scan_batch": 50,
+    "scratch_dir": "var/ftp_scratch",
+    "scratch_min_free_gb": 5
 }
