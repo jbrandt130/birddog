@@ -632,19 +632,19 @@ class ScratchFolderTest(_Base):
         return str(ctx.exception)
 
     def test_scratch_folder_is_required(self):
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("BIRDDOG_FTP_SCRATCH_DIR", None)
-            self.assertIn("scratch_dir", self._cfg_error(scratch_dir=""))
+        self.assertIn("scratch_dir", self._cfg_error(scratch_dir=""))
+        with patch.object(ftp_save, "_load_ftp_config", return_value={"host": "h"}), \
+             self.assertRaises(ftp_save.ConfigError):
+            FTPSaveManager(None)
 
     def test_missing_folder_is_not_created(self):
         missing = os.path.join(_scratch.name, "nope")
         self.assertIn("does not exist", self._cfg_error(scratch_dir=missing))
         self.assertFalse(os.path.exists(missing))
 
-    def test_environment_variable_wins(self):
+    def test_absolute_path(self):
         with tempfile.TemporaryDirectory() as other, \
-             patch.dict(os.environ, {"BIRDDOG_FTP_SCRATCH_DIR": other}), \
-             patch.object(ftp_save, "_load_ftp_config", return_value=_cfg()):
+             patch.object(ftp_save, "_load_ftp_config", return_value=_cfg(scratch_dir=other)):
             self.assertEqual(FTPSaveManager(None)._scratch, os.path.abspath(other))
 
     def test_relative_path_is_from_repo_root(self):

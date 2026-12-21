@@ -49,9 +49,8 @@ between files (also across batches), batch and per-cycle limits, and one
 connection per cycle.
 
 Scratch folder: downloads go to a dedicated folder, not /tmp (the AWS host's
-/tmp is small): "scratch_dir" in resources/ftp_config.json, or the
-BIRDDOG_FTP_SCRATCH_DIR environment variable. A relative path is taken from
-the repo root. The folder must already exist. Leftover downloads from a run
+/tmp is small): "scratch_dir" in resources/ftp_config.json. A relative path
+is taken from the repo root. The folder must already exist. Leftover downloads from a run
 that crashed are removed on later runs; only this job's own files
 (bd_ftp_save_*) are ever touched, so the folder can be shared with other jobs
 such as format conversion.
@@ -110,7 +109,6 @@ _DEFAULT_PAUSE       = 2.0      # seconds between files
 _DOWNLOAD_TIMEOUT    = 60       # seconds, per read on the wiki download
 _DOWNLOAD_CHUNK      = 1 << 20
 
-_SCRATCH_ENV         = "BIRDDOG_FTP_SCRATCH_DIR"
 _SCRATCH_PREFIX      = "bd_ftp_save_"
 _DEFAULT_MIN_FREE_GB = 5        # scratch space always left free, beyond the file itself
 _STALE_SCRATCH_AGE   = 6 * 3600 # seconds; older bd_ftp_save_* files are leftovers
@@ -172,15 +170,15 @@ class _Transient(Exception):
 
 def scratch_dir_from(config):
     """
-    The scratch folder for downloads: $BIRDDOG_FTP_SCRATCH_DIR, else the
-    config's "scratch_dir"; relative paths are taken from the repo root.
-    Raises ConfigError when neither is set or the folder doesn't exist - it
+    The scratch folder for downloads: the config's "scratch_dir"; a relative
+    path is taken from the repo root.
+    Raises ConfigError when it isn't set or the folder doesn't exist - it
     is never created here, so a typo can't scatter files somewhere unexpected.
     """
-    path = (os.environ.get(_SCRATCH_ENV) or config.get("scratch_dir") or "").strip()
+    path = (config.get("scratch_dir") or "").strip()
     if not path:
         raise ConfigError(
-            f"ftp_config: set \"scratch_dir\" (or {_SCRATCH_ENV}) to a folder for downloads")
+            'ftp_config: set "scratch_dir" to a folder for downloads')
     path = os.path.abspath(os.path.join(_REPO_ROOT, os.path.expanduser(path)))
     if not os.path.isdir(path):
         raise ConfigError(f"scratch folder {path} does not exist; create it first")
