@@ -50,7 +50,8 @@ connection per cycle.
 
 Scratch folder: downloads go to a dedicated folder, not /tmp (the AWS host's
 /tmp is small): "scratch_dir" in resources/ftp_config.json. A relative path
-is taken from the repo root. The folder must already exist. Leftover downloads from a run
+is taken from the repo root. The folder is created if it's missing (a deploy
+may replace the repo folder, and var/ with it). Leftover downloads from a run
 that crashed are removed on later runs; only this job's own files
 (bd_ftp_save_*) are ever touched, so the folder can be shared with other jobs
 such as format conversion.
@@ -172,8 +173,9 @@ def scratch_dir_from(config):
     """
     The scratch folder for downloads: the config's "scratch_dir"; a relative
     path is taken from the repo root.
-    Raises ConfigError when it isn't set or the folder doesn't exist - it
-    is never created here, so a typo can't scatter files somewhere unexpected.
+    The folder (and any missing parents) is created if it doesn't exist, since
+    a deploy may replace the repo folder. Raises ConfigError when it isn't
+    set, can't be created, or can't be written to.
     """
     path = (config.get("scratch_dir") or "").strip()
     if not path:
@@ -181,7 +183,13 @@ def scratch_dir_from(config):
             'ftp_config: set "scratch_dir" to a folder for downloads')
     path = os.path.abspath(os.path.join(_REPO_ROOT, os.path.expanduser(path)))
     if not os.path.isdir(path):
-        raise ConfigError(f"scratch folder {path} does not exist; create it first")
+        try:
+            os.makedirs(path, exist_ok=True)
+        except OSError as e:
+            raise ConfigError(f"scratch folder {path} can't be created: {e}") from e
+        _logger.info(f"FTPSaveManager: created scratch folder {path}")
+    if not os.access(path, os.W_OK | os.X_OK):
+        raise ConfigError(f"scratch folder {path} isn't writable")
     return path
 
 

@@ -637,10 +637,36 @@ class ScratchFolderTest(_Base):
              self.assertRaises(ftp_save.ConfigError):
             FTPSaveManager(None)
 
-    def test_missing_folder_is_not_created(self):
-        missing = os.path.join(_scratch.name, "nope")
-        self.assertIn("does not exist", self._cfg_error(scratch_dir=missing))
-        self.assertFalse(os.path.exists(missing))
+    def test_missing_folder_is_created(self):
+        missing = os.path.join(_scratch.name, "deployed", "var", "ftp_scratch")
+        try:
+            with patch.object(ftp_save, "_load_ftp_config", return_value=_cfg(scratch_dir=missing)):
+                self.assertEqual(FTPSaveManager(None)._scratch, missing)
+            self.assertTrue(os.path.isdir(missing))
+        finally:
+            import shutil
+            shutil.rmtree(os.path.join(_scratch.name, "deployed"), ignore_errors=True)
+
+    def test_folder_that_cannot_be_created(self):
+        blocker = os.path.join(_scratch.name, "a_file")
+        with open(blocker, "w") as f:
+            f.write("x")
+        try:
+            self.assertIn("can't be created",
+                          self._cfg_error(scratch_dir=os.path.join(blocker, "scratch")))
+        finally:
+            os.unlink(blocker)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can write anywhere")
+    def test_folder_that_is_not_writable(self):
+        locked = os.path.join(_scratch.name, "locked")
+        os.mkdir(locked)
+        os.chmod(locked, 0o500)
+        try:
+            self.assertIn("isn't writable", self._cfg_error(scratch_dir=locked))
+        finally:
+            os.chmod(locked, 0o700)
+            os.rmdir(locked)
 
     def test_absolute_path(self):
         with tempfile.TemporaryDirectory() as other, \
