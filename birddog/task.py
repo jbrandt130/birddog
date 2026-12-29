@@ -2,6 +2,7 @@ from datetime import datetime, UTC
 import json
 import random
 import threading
+import time
 from threading import Thread
 from typing import Optional
 
@@ -39,6 +40,15 @@ _IN_PROCESS_SUBTASK_LIMIT           = 5
 _QUEUE_LEASE_MS             = 30 * 1000   # 30 seconds
 _QUEUE_TOUCH_INTERVAL_MS    = 10 * 1000   # 10 seconds
 _STALE_SUBTASK_THRESHOLD_MS = 30 * 1000   # 30 seconds
+
+# How often the stuck-task reap runs, independent of the heartbeat. The worker
+# path finalizes a task inline as its last subtask lands, so the reap is only a
+# safety net for a worker that died mid-flight.
+_REAP_INTERVAL_S                    = 300.0  # 5 minutes
+
+# Every Nth reap ignores the stored progress counters and checks every active
+# task, so a task whose counters went stale cannot be skipped forever.
+_REAP_FULL_EVERY                    = 10
 
 # Retry defaults
 _DEFAULT_MAX_ATTEMPTS = 5
@@ -163,6 +173,11 @@ class TaskManager(HeartbeatManager):
         self._worker_sem = threading.BoundedSemaphore(_IN_PROCESS_SUBTASK_LIMIT)
         self._active_workers = 0
         self._active_workers_lock = threading.Lock()
+
+        # stuck-task reap pacing (see _REAP_INTERVAL_S). Starts a full interval
+        # back so the first heartbeat still reaps.
+        self._last_reap_s = time.monotonic() - _REAP_INTERVAL_S
+        self._reap_count = 0
 
         super().__init__(interval=_TASK_MANAGER_HEARTBEAT_INTERVAL)
         if auto_start:
@@ -547,6 +562,14 @@ class TaskManager(HeartbeatManager):
     def _run_worker(self):
         #_logger.info(f"{self._name}: starting new worker")
         while True:
+            # hold() (Runtime.pause()) only gates new heartbeats, so without
+            # this a worker already in the loop keeps draining the queue for
+            # as long as there is work -- which, against a large backlog, is
+            # forever. Checked before claiming so nothing is left in process.
+            if self._held:
+                _logger.info(f"{self._name}: held - exiting")
+                return
+
             subtask = self._claim_next()
             if not subtask:
                 _logger.info(f"{self._name}: nothing claimed - exiting")
@@ -654,6 +677,11 @@ class TaskManager(HeartbeatManager):
             _logger.info(f"{self._name} worker exit (active_workers={n})")
 
     def _spawn_worker(self):
+        # Paused: create() still queues the subtasks, but nothing starts on
+        # them until release(). heartbeat() is already gated by hold().
+        if self._held:
+            return
+
         # Non-blocking acquire: if at capacity, do nothing.
         if not self._worker_sem.acquire(blocking=False):
             return
@@ -667,7 +695,31 @@ class TaskManager(HeartbeatManager):
         thread = Thread(target=self._run_worker_wrapper, name=f"{self._name}-worker", daemon=True)
         thread.start()
 
-    def _reap_completed_tasks(self, max_tasks: int = 50):
+    def _too_far_from_done(self, task) -> bool:
+        """True when task's own counters put it too far from done for a lost
+        finalize to explain the gap, so the full check can be skipped.
+
+        _maybe_finalize_task() costs three count() round trips per task, and
+        the reap ran it over every active task on every heartbeat -- 150 blocking
+        calls every 15s against a 50-task slice (measured 2026-12-29: 525 of
+        every ~1000 service-log rows a minute).
+
+        A worker refreshes these counters each time it finalizes, and a task
+        that is far from done keeps getting its subtasks re-delivered (the
+        queue lease expires and they become visible again), so the counters
+        stay current through ordinary operation. The gap a dead worker can
+        leave is bounded by how many can be in flight at once.
+        """
+        try:
+            done = (int(task.get("completed", 0))
+                    + int(task.get("failed", 0))
+                    + int(task.get("cancelled", 0)))
+            length = int(task["length"])
+        except (KeyError, TypeError, ValueError):
+            return False   # malformed: let the full check decide
+        return done < length - _IN_PROCESS_SUBTASK_LIMIT
+
+    def _reap_completed_tasks(self, max_tasks: int = 50, full: bool = False):
         try:
             active = self._key_value_store.get_all(self._active_id)
         except Exception as e:
@@ -681,8 +733,13 @@ class TaskManager(HeartbeatManager):
             try:
                 task = json.loads(v)
                 task_id = task.get("task_id")
-                if task_id:
-                    self._maybe_finalize_task(task_id, caller="reap")
+                if not task_id:
+                    continue
+                # full sweeps ignore the counters, so a task whose stored
+                # progress went stale cannot be stranded indefinitely
+                if not full and self._too_far_from_done(task):
+                    continue
+                self._maybe_finalize_task(task_id, caller="reap")
             except Exception:
                 _logger.exception("TaskManager: reap failed")
 
@@ -715,8 +772,16 @@ class TaskManager(HeartbeatManager):
         if self._any_pending():
             self._spawn_worker()
 
-        # 3) Reap/finalize completed tasks that may have gotten stuck.
-        self._reap_completed_tasks()
+        # 3) Reap/finalize completed tasks that may have gotten stuck. The
+        # worker path finalizes inline, so this only has to catch stragglers
+        # -- running it every heartbeat bought nothing and cost three count()
+        # calls per active task each time.
+        now_s = time.monotonic()
+        if now_s - self._last_reap_s >= _REAP_INTERVAL_S:
+            self._reap_count += 1
+            full = self._reap_count % _REAP_FULL_EVERY == 0
+            self._last_reap_s = now_s
+            self._reap_completed_tasks(full=full)
 
     # ========
     # subclass methods

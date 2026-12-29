@@ -19,6 +19,23 @@ from birddog.env import detect_environment
 
 _SQLLITE_LOG_PATH = ".cache/logs.db"
 
+# DynamoDB TTL. Both log tables carry an expiry stamp so DynamoDB removes old
+# rows itself, instead of the periodic query-plus-batch-delete sweep that
+# Runtime.trim_logs() used to run every five minutes. TTL deletes are made by
+# DynamoDB in the background: they cost no write capacity and, more to the
+# point here, no in-process time. Expiry is not immediate -- DynamoDB usually
+# removes a row within 48 hours of its stamp -- so readers must still bound
+# their own queries by time, which load_logs() already does.
+_LOG_TTL_ATTRIBUTE = "expires_at"
+
+# How long a log row is kept. Owned here rather than in Runtime so the writers
+# can stamp a row without importing it back.
+LOG_RETENTION_DAYS = 15
+
+def _ttl_stamp():
+    """Epoch seconds at which a row written now may be removed."""
+    return int(time.time() + LOG_RETENTION_DAYS * 86400)
+
 def _iso_utc(dt) -> str:
     """Normalize to ISO-8601 UTC with microseconds (e.g., '2025-09-08T19:13:45.123456+00:00')."""
     if isinstance(dt, str):
@@ -193,6 +210,7 @@ class DynamoDBEventLogger(EventLogger):
                 "path": path,
                 "status": int(status),
                 "duration": int(duration*1000),
+                _LOG_TTL_ATTRIBUTE: _ttl_stamp(),
             })
 
     def load_logs(self, start_time, end_time):
@@ -499,6 +517,7 @@ class DynamoDBServiceLogger(ServiceLogger):
                 "path": path,
                 "size": int(size or 0),
                 "duration": int((duration or 0) * 1000),
+                _LOG_TTL_ATTRIBUTE: _ttl_stamp(),
             })
 
     def load_logs(self, start_time, end_time):

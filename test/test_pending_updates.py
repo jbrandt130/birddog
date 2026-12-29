@@ -90,6 +90,103 @@ class PendingPageUpdatesTests(unittest.TestCase):
         self.assertEqual(self.pending._entry("A"), None)
         self.assertEqual(self.pending.titles(), [])
 
+    def test_add_rewrites_a_corrupt_entry_cleanly(self):
+        self.kv.insert(_NAMESPACE, "A", "not json")
+        self.pending.add(["A"])
+        self.assertEqual(json.loads(self.kv.get(_NAMESPACE, "A")), {"requeues": 0})
+
+    def test_failure_ignores_a_corrupt_entry_and_drops_it(self):
+        self.kv.insert(_NAMESPACE, "A", "not json")
+        still_pending, given_up = self.pending.record_failure(["A"])
+        self.assertEqual((still_pending, given_up), ([], []))
+        self.assertEqual(self.pending.titles(), [])
+
+    def test_repeated_titles_in_one_call_are_handled_once(self):
+        self.pending.add(["A", "A", "B"])
+        self.assertEqual(sorted(self.pending.titles()), ["A", "B"])
+        still_pending, given_up = self.pending.record_failure(["A", "A"])
+        self.assertEqual(still_pending, ["A"])
+        self.assertEqual(self.pending._entry("A")["requeues"], 1)
+
+    def test_empty_input_does_not_touch_the_store(self):
+        counting = _CountingStore(self.kv)
+        pending = PendingPageUpdates(counting)
+        pending.add([])
+        pending.clear([])
+        self.assertEqual(pending.record_failure([]), ([], []))
+        self.assertEqual(counting.calls, [])
+
+
+class _CountingStore:
+    """Wraps a key-value store and records which methods were called.
+
+    Used to pin the batching down: these paths run over the whole pending set
+    on every heartbeat, so a per-title round trip is thousands of calls a
+    minute against DynamoDB.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.calls = []
+
+    def __getattr__(self, name):
+        attr = getattr(self._inner, name)
+        if not callable(attr):
+            return attr
+
+        def recorded(*args, **kwargs):
+            self.calls.append(name)
+            return attr(*args, **kwargs)
+        return recorded
+
+
+class PendingPageUpdatesBatchingTests(unittest.TestCase):
+    """One call per operation, whatever the number of titles."""
+
+    TITLES = [f"Архів:ДАЖО/1/{n}" for n in range(250)]
+
+    def setUp(self):
+        self.inner = _store(self)
+        self.kv = _CountingStore(self.inner)
+        self.pending = PendingPageUpdates(self.kv)
+
+    def test_add_reads_and_writes_once(self):
+        self.pending.add(self.TITLES)
+        self.assertEqual(self.kv.calls, ["get_many", "insert_many"])
+        self.assertEqual(len(self.pending.titles()), len(self.TITLES))
+
+    def test_add_of_already_tracked_titles_writes_nothing(self):
+        self.pending.add(self.TITLES)
+        self.kv.calls.clear()
+        self.pending.add(self.TITLES)
+        self.assertEqual(self.kv.calls, ["get_many"])
+
+    def test_clear_removes_in_one_call(self):
+        self.pending.add(self.TITLES)
+        self.kv.calls.clear()
+        self.pending.clear(self.TITLES)
+        self.assertEqual(self.kv.calls, ["remove_many"])
+        self.assertEqual(self.pending.titles(), [])
+
+    def test_record_failure_reads_and_writes_once(self):
+        self.pending.add(self.TITLES)
+        self.kv.calls.clear()
+        still_pending, given_up = self.pending.record_failure(self.TITLES)
+        self.assertEqual(self.kv.calls, ["get_many", "insert_many"])
+        self.assertEqual(len(still_pending), len(self.TITLES))
+        self.assertEqual(given_up, [])
+
+    def test_record_failure_gives_up_in_one_call(self):
+        self.pending.add(self.TITLES)
+        for _ in range(_MAX_REQUEUES - 1):
+            self.pending.record_failure(self.TITLES)
+        self.kv.calls.clear()
+        still_pending, given_up = self.pending.record_failure(self.TITLES)
+        self.assertEqual(self.kv.calls, ["get_many", "remove_many"])
+        self.assertEqual(still_pending, [])
+        self.assertEqual(len(given_up), len(self.TITLES))
+        self.assertEqual(self.pending.titles(), [])
+
 
 # ----------------------------------------------------------------------------
 # DatabaseUpdateManager._settle_pending_page_updates

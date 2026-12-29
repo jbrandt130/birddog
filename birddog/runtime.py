@@ -56,7 +56,7 @@ if _ENABLE_DB_SYNC:
     from birddog.ftp import FTPSiteManager
     from birddog.locations.manager import LocationUpdateManager
 
-from birddog.log import get_logger, ServiceLogger, EventLogger
+from birddog.log import get_logger, ServiceLogger, EventLogger, LOG_RETENTION_DAYS
 _logger = get_logger()
 
 # The wiki-change trackers (PageUpdateManager and the two WikiDocTrackers)
@@ -368,7 +368,8 @@ class KillSwitch(HeartbeatManager):
 
 class Runtime:
     _LRU_SIZE                = 500
-    _LOG_CUTOFF_DAYS         = 15 # days
+    _LOG_CUTOFF_DAYS         = LOG_RETENTION_DAYS   # days; TTL uses the same window
+    _LOG_TRIM_INTERVAL_DAYS  = 1  # how often the backstop sweep runs (see trim_logs)
 
     def __init__(self):
         self._page_lru = PageLRU(maxsize=Runtime._LRU_SIZE)
@@ -425,11 +426,26 @@ class Runtime:
             SignificanceSweepManager(self) if _ENABLE_SIGNIFICANCE_SWEEP else None)
 
         self._killswitch = KillSwitch(self)
+        self._last_log_trim = None
         self.trim_logs()
         self._state = "ready"
 
-    def trim_logs(self):
-        cutoff = datetime.now(UTC) - timedelta(days=Runtime._LOG_CUTOFF_DAYS)
+    def trim_logs(self, force=False):
+        """Clear log rows past the retention window.
+
+        On DynamoDB the loggers now stamp each row for TTL, so DynamoDB does
+        this itself and this sweep is only a backstop -- for rows written
+        before the stamp existed, and for the SQLite loggers, which have no
+        TTL. It used to run on every PageUpdateManager heartbeat, where the
+        query-plus-batch-delete walk cost far more than the handful of rows it
+        found; once a day is enough for a backstop.
+        """
+        now = datetime.now(UTC)
+        if not force and self._last_log_trim is not None:
+            if now - self._last_log_trim < timedelta(days=Runtime._LOG_TRIM_INTERVAL_DAYS):
+                return
+        self._last_log_trim = now
+        cutoff = now - timedelta(days=Runtime._LOG_CUTOFF_DAYS)
         _logger.info(f"Runtime: truncating log history before {cutoff}")
         ServiceLogger.get_logger().truncate(cutoff)
         EventLogger.get_logger().truncate(cutoff)

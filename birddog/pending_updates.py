@@ -58,8 +58,43 @@ class PendingPageUpdates:
             self._kv.remove_if_exists(_NAMESPACE, title)
             return None
 
-    def _put(self, title, requeues):
-        self._kv.insert(_NAMESPACE, title, json.dumps({"requeues": requeues}))
+    @staticmethod
+    def _decode(title, value):
+        """The parsed record for one stored value, or None when it is unusable.
+
+        Same tolerance as _entry(): a corrupt payload is reported and treated
+        as untracked rather than wedging the caller.
+        """
+        try:
+            entry = json.loads(value)
+        except (ValueError, TypeError):
+            entry = None
+        if not isinstance(entry, dict):
+            _logger.warning(f"PendingPageUpdates: discarding corrupt entry for {title}")
+            return None
+        return entry
+
+    def _stored(self, titles):
+        """The usable records among titles, as {title: entry}.
+
+        One batched read: this runs over the whole pending set on every
+        heartbeat, so a per-title round trip here is thousands of calls a
+        minute (3,630 titles x 12 heartbeats an hour, found 2026-12-29).
+
+        Corrupt entries are dropped from the store, as _entry() does, so a
+        bad payload cannot keep a title pending forever.
+        """
+        usable = {}
+        corrupt = []
+        for title, value in self._kv.get_many(_NAMESPACE, titles).items():
+            entry = self._decode(title, value)
+            if entry is None:
+                corrupt.append(title)
+            else:
+                usable[title] = entry
+        if corrupt:
+            self._kv.remove_many(_NAMESPACE, corrupt)
+        return usable
 
     # ------------------------------------------------------------------
     # api
@@ -70,18 +105,29 @@ class PendingPageUpdates:
         A title that is already pending keeps its requeue count, so repeated
         wiki edits to a page that cannot be written cannot reset its budget.
         """
-        for title in titles:
-            if self._entry(title) is None:
-                self._put(title, 0)
+        titles = list(dict.fromkeys(titles))
+        if not titles:
+            return
+        tracked = self._stored(titles)
+        # a corrupt entry is not in tracked, so it is rewritten clean below
+        fresh = {title: json.dumps({"requeues": 0})
+                 for title in titles if title not in tracked}
+        if fresh:
+            self._kv.insert_many(_NAMESPACE, fresh)
 
     def titles(self):
         """Every title still waiting for a confirmed update."""
         return [key for key, _ in self._kv.get_all(_NAMESPACE)]
 
     def clear(self, titles):
-        """Forget titles whose update is confirmed done, or was cancelled."""
-        for title in titles:
-            self._kv.remove_if_exists(_NAMESPACE, title)
+        """Forget titles whose update is confirmed done, or was cancelled.
+
+        Titles that are not tracked here are ignored, as before: removing a
+        key that does not exist is a no-op in both key-value stores.
+        """
+        titles = list(dict.fromkeys(titles))
+        if titles:
+            self._kv.remove_many(_NAMESPACE, titles)
 
     def record_failure(self, titles):
         """Count one failed round against each title.
@@ -90,17 +136,29 @@ class PendingPageUpdates:
         at all -- a manual /database_update, say -- are ignored: nobody asked
         for them to be retried.
         """
+        titles = list(dict.fromkeys(titles))
+        if not titles:
+            return [], []
+        tracked = self._stored(titles)
         still_pending = []
         given_up = []
+        bumped = {}
         for title in titles:
-            entry = self._entry(title)
+            entry = tracked.get(title)
             if entry is None:
+                # untracked, or corrupt: nobody asked for this one to be retried
                 continue
-            requeues = int(entry.get("requeues", 0)) + 1
+            try:
+                requeues = int(entry.get("requeues", 0)) + 1
+            except (TypeError, ValueError):
+                requeues = 1
             if requeues >= _MAX_REQUEUES:
-                self._kv.remove_if_exists(_NAMESPACE, title)
                 given_up.append(title)
             else:
-                self._put(title, requeues)
+                bumped[title] = json.dumps({"requeues": requeues})
                 still_pending.append(title)
+        if bumped:
+            self._kv.insert_many(_NAMESPACE, bumped)
+        if given_up:
+            self._kv.remove_many(_NAMESPACE, given_up)
         return still_pending, given_up
