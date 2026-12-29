@@ -7,6 +7,8 @@ import uuid
 
 from birddog.task import (
     TaskManager,
+    _now_ms,
+    _STALLED_TASK_THRESHOLD_MS,
     )
 
 # ------------------ UTILITY UNIT TESTS ------------------
@@ -214,6 +216,150 @@ class TestHold(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(mgr._active_workers, 0, "worker kept draining through a hold")
         self.assertLess(len(mgr.executed), 60, "worker drained the whole queue anyway")
+
+
+
+class StallTaskManager(TaskManager):
+    """Records what finalizes, and never runs a subtask unless asked.
+
+    Its own manager name per instance: these tests leave work queued and the
+    queue/key-value stores are shared by name.
+    """
+    def __init__(self):
+        self.completed = []
+        self.executed = []
+        self._lock = threading.Lock()
+        super().__init__(f"StallTest-{uuid.uuid4().hex[:12]}", auto_start=False)
+
+    def execute_subtask(self, subtask):
+        with self._lock:
+            self.executed.append(subtask["payload"])
+
+    def complete_task(self, task_desc, subtasks, is_cancelled=False):
+        with self._lock:
+            self.completed.append((task_desc, subtasks, is_cancelled))
+
+
+class TestStalledTaskExpiry(unittest.TestCase):
+    """A subtask that is never claimed never fails, so its task never reaches
+    its length and never finalizes: complete_task() does not run, the caller is
+    never told the work did not land, and the queued items stay queued. That is
+    what let a ten-day backlog and 366,941 queue items build up in Dec 2026.
+    """
+
+    def _manager(self):
+        mgr = StallTaskManager()
+        mgr.hold()              # so create() starts no worker
+        self.addCleanup(self._cleanup, mgr)
+        return mgr
+
+    @staticmethod
+    def _cleanup(mgr):
+        for task in mgr.active_tasks():
+            mgr.cancel(task["task_id"])
+        mgr.release()
+        mgr._spawn_worker()
+        deadline = time.time() + 20
+        while mgr.is_active() and time.time() < deadline:
+            time.sleep(0.1)
+        mgr.stop()
+
+    @staticmethod
+    def _backdate(mgr, task_id):
+        """Put task_id's last progress far enough back to count as stalled."""
+        task = mgr.lookup_task(task_id)
+        task["progress_ms"] = _now_ms() - (_STALLED_TASK_THRESHOLD_MS + 1000)
+        mgr._update_task_progress(task)
+
+    def test_stalled_task_fails_its_unreached_subtasks(self):
+        mgr = self._manager()
+        task_id = mgr.create("stalled", [{"n": i} for i in range(4)])
+        self.assertEqual(mgr.executed, [])
+
+        self._backdate(mgr, task_id)
+        mgr._reap_completed_tasks()
+
+        self.assertEqual(mgr.active_tasks(), [], "task should have finalized")
+        self.assertEqual(len(mgr.completed), 1)
+        _, subtasks, is_cancelled = mgr.completed[0]
+        self.assertFalse(is_cancelled, "a stall is not a cancellation")
+        self.assertEqual(len(subtasks), 4)
+        self.assertEqual([s["status"] for s in subtasks], ["failed"] * 4)
+
+    def test_failed_subtasks_keep_their_payload(self):
+        # complete_task reads payload["titles"] to know what did not land, so a
+        # synthesized failure with no payload would lose the titles silently
+        mgr = self._manager()
+        task_id = mgr.create("stalled", [{"n": i} for i in range(4)])
+        self._backdate(mgr, task_id)
+        mgr._reap_completed_tasks()
+
+        _, subtasks, _ = mgr.completed[0]
+        self.assertEqual(sorted(s["payload"]["n"] for s in subtasks), [0, 1, 2, 3])
+        for subtask in subtasks:
+            self.assertIn("stalled", subtask.get("error", ""))
+
+    def test_expiry_drains_the_queue(self):
+        # the queue is only ever emptied by ack; finalizing does not touch it,
+        # so an expiry that failed the subtasks without acking would leave the
+        # items behind for good
+        mgr = self._manager()
+        task_id = mgr.create("stalled", [{"n": i} for i in range(6)])
+        queue_id = mgr._pending_queue_id(task_id)
+        self.assertEqual(mgr._queue_store.length(queue_id), 6)
+
+        self._backdate(mgr, task_id)
+        mgr._reap_completed_tasks()
+
+        self.assertEqual(mgr._queue_store.length(queue_id), 0)
+
+    def test_task_still_making_progress_is_left_alone(self):
+        mgr = self._manager()
+        task_id = mgr.create("fresh", [{"n": i} for i in range(3)])
+        mgr._reap_completed_tasks()
+        self.assertEqual(mgr.completed, [])
+        self.assertEqual([t["task_id"] for t in mgr.active_tasks()], [task_id])
+
+    def test_task_without_a_progress_stamp_is_stamped_not_expired(self):
+        # tasks created before the stamp existed must not be failed on sight
+        mgr = self._manager()
+        task_id = mgr.create("undated", [{"n": 0}])
+        task = mgr.lookup_task(task_id)
+        del task["progress_ms"]
+        mgr._update_task_progress(task)
+        self.assertNotIn("progress_ms", mgr.lookup_task(task_id))
+
+        mgr._reap_completed_tasks()
+
+        self.assertEqual(mgr.completed, [], "should be stamped, not expired")
+        self.assertIn("progress_ms", mgr.lookup_task(task_id))
+
+    def test_stalled_task_outside_the_finalize_slice_is_still_found(self):
+        # the finalize check is capped at a slice taken in stored order, so a
+        # stall pass that honoured the same cap would never reach the tasks
+        # beyond it
+        mgr = self._manager()
+        task_ids = [mgr.create(f"stalled-{i}", [{"n": 0}]) for i in range(6)]
+        for task_id in task_ids:
+            self._backdate(mgr, task_id)
+
+        mgr._reap_completed_tasks(max_tasks=2, max_expire=10)
+
+        self.assertEqual(len(mgr.completed), 6)
+        self.assertEqual(mgr.active_tasks(), [])
+
+    def test_expiry_is_bounded_per_sweep(self):
+        mgr = self._manager()
+        task_ids = [mgr.create(f"stalled-{i}", [{"n": 0}]) for i in range(5)]
+        for task_id in task_ids:
+            self._backdate(mgr, task_id)
+
+        mgr._reap_completed_tasks(max_expire=2)
+        self.assertEqual(len(mgr.completed), 2)
+        self.assertEqual(len(mgr.active_tasks()), 3)
+
+        mgr._reap_completed_tasks(max_expire=2)
+        self.assertEqual(len(mgr.completed), 4)
 
 
 if __name__ == "__main__":

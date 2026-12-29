@@ -50,6 +50,15 @@ _REAP_INTERVAL_S                    = 300.0  # 5 minutes
 # task, so a task whose counters went stale cannot be skipped forever.
 _REAP_FULL_EVERY                    = 10
 
+# A task whose done-count has not advanced in this long is treated as stalled
+# and its remaining subtasks are failed, so that it can finalize at all. Long
+# enough that ordinary slowness -- a deep update crawling through a rate-limited
+# database -- is never mistaken for a stall. See _expire_stalled_task.
+_STALLED_TASK_THRESHOLD_MS          = 2 * 60 * 60 * 1000   # 2 hours
+
+# Items claimed per round while draining a stalled task.
+_EXPIRE_CLAIM_BATCH                 = 25
+
 # Retry defaults
 _DEFAULT_MAX_ATTEMPTS = 5
 
@@ -401,10 +410,21 @@ class TaskManager(HeartbeatManager):
             _logger.info(f"_maybe_finalize_task [{caller}]: task {task_id} not in active (already removed or never inserted)")
             return
 
+        # read the stored counts before overwriting them, so that an advance
+        # can be told from a task sitting still (see _expire_stalled_task)
+        try:
+            was_done = (int(task.get("completed", 0))
+                        + int(task.get("failed", 0))
+                        + int(task.get("cancelled", 0)))
+        except (TypeError, ValueError):
+            was_done = -1
+
         completed_count, failed_count, cancelled_count = self._task_progress_counts(task_id)
         task["completed"] = completed_count
         task["failed"] = failed_count
         task["cancelled"] = cancelled_count
+        if (completed_count + failed_count + cancelled_count) != was_done or not task.get("progress_ms"):
+            task["progress_ms"] = _now_ms()
         self._update_task_progress(task)
 
         if (completed_count + failed_count + cancelled_count) != task["length"]:
@@ -457,7 +477,8 @@ class TaskManager(HeartbeatManager):
 
         _logger.info(f"TaskManager {'cancelled' if is_cancelled else 'completed'} task {task_id} (completed={completed_count}, failed={failed_count}, cancelled={cancelled_count})")
 
-    def _mark_subtask_completed(self, subtask: dict, failed=False, cancelled=False):
+    def _mark_subtask_completed(self, subtask: dict, failed=False, cancelled=False,
+                                finalize=True):
         subtask_id = self._subtask_id(subtask)
         _logger.info(f"_mark_subtask_completed: {subtask_id} failed={failed} cancelled={cancelled}")
 
@@ -501,12 +522,16 @@ class TaskManager(HeartbeatManager):
         # remove attempts counter, if any
         self._clear_attempts(subtask)
 
-        # check if all subtasks are done and run final processing if so
-        self._maybe_finalize_task(task_id)
+        # check if all subtasks are done and run final processing if so.
+        # finalize=False is for a caller marking a run of subtasks at once: the
+        # check costs three count() round trips and only the last one in the
+        # run can succeed, so that caller does it once when it is done.
+        if finalize:
+            self._maybe_finalize_task(task_id)
 
-    def _mark_subtask_failed(self, subtask: dict, error: str):
+    def _mark_subtask_failed(self, subtask: dict, error: str, finalize=True):
         subtask["error"] = str(error)
-        self._mark_subtask_completed(subtask, failed=True)
+        self._mark_subtask_completed(subtask, failed=True, finalize=finalize)
 
     def _check_finished(self, subtask):
         task_id = subtask["task_id"]
@@ -695,6 +720,93 @@ class TaskManager(HeartbeatManager):
         thread = Thread(target=self._run_worker_wrapper, name=f"{self._name}-worker", daemon=True)
         thread.start()
 
+    def _stalled_for_ms(self, task):
+        """How long task has gone without its done-count advancing.
+
+        None when the task carries no progress stamp, which is only true of a
+        task created before the stamp existed.
+        """
+        try:
+            return _now_ms() - int(task["progress_ms"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _expire_stalled_task(self, task_id: str, stalled_ms: int, length: int = 0):
+        """Fail whatever is still queued for a task that has stopped progressing.
+
+        A subtask that is never claimed never fails, so a task that outlives
+        its workers never reaches its length and never finalizes: the queued
+        items stay queued, complete_task() never runs, and the caller is never
+        told the work did not land. PendingPageUpdates depends on that call --
+        record_failure() is what spends a title's retry budget -- so without it
+        a title stays pending for ever and PageUpdateManager issues a fresh
+        task for it on every heartbeat. That is what produced a ten-day backlog
+        and 366,941 queue items in December 2026.
+
+        The remaining items are claimed rather than read, so each arrives with
+        its payload and its receipt. Failing them through the ordinary path
+        then records the payload for complete_task(), acks the queue item, and
+        finalizes the task once the last one lands.
+        """
+        queue_id = self._pending_queue_id(task_id)
+        error = f"task stalled: no progress in {stalled_ms // 60000} minute(s)"
+        _logger.warning(
+            f"{self._name}: task {task_id} stalled for {stalled_ms // 60000} minute(s) "
+            f"- failing whatever is still queued"
+        )
+
+        failed = 0
+        # bounded so a queue that keeps handing back unackable items cannot
+        # spin here; whatever is left is picked up by a later reap
+        max_rounds = max(4, (int(length) // _EXPIRE_CLAIM_BATCH) + 4)
+        for _ in range(max_rounds):
+            try:
+                with QueueGuard(self, "_expire_stalled_task"):
+                    claimed = self._queue_store.claim(
+                        queue_id,
+                        n=_EXPIRE_CLAIM_BATCH,
+                        lease_ms=_QUEUE_LEASE_MS,
+                        consumer_id=self._consumer_id,
+                    )
+            except Exception:
+                _logger.exception(f"{self._name}: claim failed while expiring {task_id}")
+                return failed
+            if not claimed:
+                break
+
+            for item in claimed:
+                try:
+                    subtask = json.loads(item.value)
+                except Exception:
+                    _logger.error(f"{self._name}: corrupt payload while expiring {task_id}, acking")
+                    try:
+                        with QueueGuard(self, "_expire_stalled_task.ack"):
+                            self._queue_store.ack(queue_id, [item.receipt],
+                                                  consumer_id=self._consumer_id)
+                    except Exception:
+                        pass
+                    continue
+
+                subtask["_receipt"] = item.receipt
+                # a subtask that already landed just needs its queue item gone
+                if self._check_finished(subtask):
+                    self._ack_subtask(subtask)
+                    continue
+                try:
+                    self._mark_subtask_failed(subtask, error=error, finalize=False)
+                    failed += 1
+                except Exception:
+                    _logger.exception(
+                        f"{self._name}: could not fail {self._subtask_id(subtask)} while expiring")
+
+        if failed:
+            _logger.error(
+                f"{self._name}: failed {failed} unreached subtask(s) of stalled task {task_id}"
+            )
+        # once, now the whole run is marked (see _mark_subtask_completed)
+        self._maybe_finalize_task(task_id, caller="expire")
+        return failed
+
     def _too_far_from_done(self, task) -> bool:
         """True when task's own counters put it too far from done for a lost
         finalize to explain the gap, so the full check can be skipped.
@@ -719,33 +831,76 @@ class TaskManager(HeartbeatManager):
             return False   # malformed: let the full check decide
         return done < length - _IN_PROCESS_SUBTASK_LIMIT
 
-    def _reap_completed_tasks(self, max_tasks: int = 50, full: bool = False):
+    def _reap_completed_tasks(self, max_tasks: int = 50, full: bool = False,
+                              max_expire: int = 5):
+        """Finalize tasks the worker path left behind.
+
+        Two different checks, with different costs:
+
+        The stall check only reads the task dict that is already in hand, so it
+        is free and runs over every active task. It has to: the slice below is
+        taken in stored order, so with more active tasks than the slice holds
+        the same ones would be examined for ever and a stalled task outside it
+        would never be found. Expiring one is not free, so only a few are done
+        per sweep; the rest follow on later sweeps.
+
+        The finalize check costs three count() round trips per task, so it
+        stays capped at a slice of the active tasks.
+        """
         try:
             active = self._key_value_store.get_all(self._active_id)
         except Exception as e:
             _logger.warning("TaskManager: failed to list active tasks for reap: %s", e)
             return
 
-        #if active:
-        #    _logger.info(f"TaskManager reap: checking {len(active)} active task(s)")
-
-        for _, v in active[:max_tasks]:
+        tasks = []
+        for _, v in active:
             try:
                 task = json.loads(v)
-                task_id = task.get("task_id")
-                if not task_id:
-                    continue
+            except Exception:
+                _logger.exception("TaskManager: corrupt active task record")
+                continue
+            if task.get("task_id"):
+                tasks.append(task)
+
+        # pass 1: stalled tasks, over all of them
+        running = []
+        expired = 0
+        for task in tasks:
+            stalled_ms = self._stalled_for_ms(task)
+            if stalled_ms is None:
+                # created before the progress stamp existed: start its clock
+                # now rather than leave it unexpirable. Bounded like an expiry,
+                # since each one is a write.
+                if expired < max_expire:
+                    task["progress_ms"] = _now_ms()
+                    try:
+                        self._update_task_progress(task)
+                    except Exception:
+                        _logger.exception("TaskManager: could not stamp task progress")
+                    expired += 1
+                continue
+            if stalled_ms >= _STALLED_TASK_THRESHOLD_MS:
+                if expired < max_expire:
+                    try:
+                        self._expire_stalled_task(task["task_id"], stalled_ms,
+                                                  length=task.get("length", 0))
+                    except Exception:
+                        _logger.exception("TaskManager: expiry failed")
+                    expired += 1
+                continue
+            running.append(task)
+
+        # pass 2: the ordinary finalize check, on a slice
+        for task in running[:max_tasks]:
+            try:
                 # full sweeps ignore the counters, so a task whose stored
-                # progress went stale cannot be stranded indefinitely
+                # progress went stale cannot be skipped forever
                 if not full and self._too_far_from_done(task):
                     continue
-                self._maybe_finalize_task(task_id, caller="reap")
+                self._maybe_finalize_task(task["task_id"], caller="reap")
             except Exception:
                 _logger.exception("TaskManager: reap failed")
-
-    # -------------------------
-    # Heartbeat processing
-    # -------------------------
 
     def heartbeat(self):
         now = _now_ms()
@@ -834,6 +989,8 @@ class TaskManager(HeartbeatManager):
             "length": len(subtasks),
             "completed": 0,
             "failed": 0,
+            # when the done-count last advanced; see _expire_stalled_task
+            "progress_ms": _now_ms(),
         }
         self._insert_task(task_desc)
         _logger.info(f"TaskManager.create: task {task_id} inserted (name={task_name!r} length={len(subtasks)}) — queuing subtasks")
