@@ -18,11 +18,32 @@ genuinely bad page cannot spin forever.
 import json
 
 from birddog.store import KeyValueStore
+from birddog.wiki import canonicalize_title
 from birddog.log import get_logger
 
 _logger = get_logger()
 
 _NAMESPACE = "pending_db_updates"
+
+
+def _key(title):
+    """The canonical store key for a page title.
+
+    DatabaseUpdateManager.start_update() strips the namespace from every title
+    before building a task's batches, so the titles that come back to clear()
+    and record_failure() have lost it while the tracker hands add() titles that
+    still carry it: "\u0410\u0440\u0445\u0456\u0432:DAZHO/90/1" against "DAZHO/90/1".
+    Keying both on the stripped form is what lets a confirmed update retire its
+    title at all.
+
+    Before this, clear() never matched a stored key, so nothing was ever
+    removed: every title the tracker had seen since pending_db_updates was
+    introduced on 2026-12-16 stayed pending for ever -- 3,630 of them by
+    2026-12-29, each re-issued as a fresh task on every heartbeat -- and
+    record_failure() could not find them either, so _MAX_REQUEUES never counted
+    and the give-up path was unreachable.
+    """
+    return canonicalize_title(title, include_namespace=False) or title
 
 # Each round is a full trip through the task queue's own retry budget
 # (TaskManager._DEFAULT_MAX_ATTEMPTS), so a handful of rounds is already a lot
@@ -47,6 +68,7 @@ class PendingPageUpdates:
 
     def _entry(self, title):
         """The stored record for title, or None when it is not pending."""
+        title = _key(title)
         try:
             return json.loads(self._kv.get(_NAMESPACE, title))
         except KeyError:
@@ -105,19 +127,40 @@ class PendingPageUpdates:
         A title that is already pending keeps its requeue count, so repeated
         wiki edits to a page that cannot be written cannot reset its budget.
         """
-        titles = list(dict.fromkeys(titles))
-        if not titles:
+        keys = list(dict.fromkeys(_key(title) for title in titles))
+        if not keys:
             return
-        tracked = self._stored(titles)
+        tracked = self._stored(keys)
         # a corrupt entry is not in tracked, so it is rewritten clean below
-        fresh = {title: json.dumps({"requeues": 0})
-                 for title in titles if title not in tracked}
+        fresh = {key: json.dumps({"requeues": 0})
+                 for key in keys if key not in tracked}
         if fresh:
             self._kv.insert_many(_NAMESPACE, fresh)
 
     def titles(self):
-        """Every title still waiting for a confirmed update."""
-        return [key for key, _ in self._kv.get_all(_NAMESPACE)]
+        """Every title still waiting for a confirmed update, as canonical keys.
+
+        A key still in the pre-fix form (namespace attached) is migrated here
+        rather than by hand, because it would never be matched by clear() and so
+        would be re-issued as a task on every heartbeat for ever. One pass: once
+        the store is canonical this writes nothing.
+        """
+        rows = self._kv.get_all(_NAMESPACE)
+        stale = {key: (_key(key), value) for key, value in rows
+                 if _key(key) != key}
+        if stale:
+            _logger.warning(
+                f"PendingPageUpdates: migrating {len(stale)} key(s) to canonical form")
+            present = {key for key, _ in rows}
+            # where both forms are stored, the canonical one already holds the
+            # live count -- just drop the stale key
+            fresh = {canonical: value for canonical, value in stale.values()
+                     if canonical not in present}
+            if fresh:
+                self._kv.insert_many(_NAMESPACE, fresh)
+            self._kv.remove_many(_NAMESPACE, list(stale))
+            rows = self._kv.get_all(_NAMESPACE)
+        return [key for key, _ in rows]
 
     def clear(self, titles):
         """Forget titles whose update is confirmed done, or was cancelled.
@@ -125,9 +168,9 @@ class PendingPageUpdates:
         Titles that are not tracked here are ignored, as before: removing a
         key that does not exist is a no-op in both key-value stores.
         """
-        titles = list(dict.fromkeys(titles))
-        if titles:
-            self._kv.remove_many(_NAMESPACE, titles)
+        keys = list(dict.fromkeys(_key(title) for title in titles))
+        if keys:
+            self._kv.remove_many(_NAMESPACE, keys)
 
     def record_failure(self, titles):
         """Count one failed round against each title.
@@ -136,15 +179,20 @@ class PendingPageUpdates:
         at all -- a manual /database_update, say -- are ignored: nobody asked
         for them to be retried.
         """
-        titles = list(dict.fromkeys(titles))
         if not titles:
             return [], []
-        tracked = self._stored(titles)
+        # canonical key -> the title as the caller wrote it, so the returned
+        # lists (which the caller logs) read the way it knows them
+        as_given = {}
+        for title in titles:
+            as_given.setdefault(_key(title), title)
+        tracked = self._stored(list(as_given))
         still_pending = []
         given_up = []
         bumped = {}
-        for title in titles:
-            entry = tracked.get(title)
+        spent = []
+        for key, title in as_given.items():
+            entry = tracked.get(key)
             if entry is None:
                 # untracked, or corrupt: nobody asked for this one to be retried
                 continue
@@ -154,11 +202,12 @@ class PendingPageUpdates:
                 requeues = 1
             if requeues >= _MAX_REQUEUES:
                 given_up.append(title)
+                spent.append(key)
             else:
-                bumped[title] = json.dumps({"requeues": requeues})
+                bumped[key] = json.dumps({"requeues": requeues})
                 still_pending.append(title)
         if bumped:
             self._kv.insert_many(_NAMESPACE, bumped)
-        if given_up:
-            self._kv.remove_many(_NAMESPACE, given_up)
+        if spent:
+            self._kv.remove_many(_NAMESPACE, spent)
         return still_pending, given_up
