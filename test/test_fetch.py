@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch, MagicMock
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 
@@ -646,6 +647,151 @@ class TestAdaptiveThrottle(unittest.TestCase):
         with self.th.acquire("https://example.com/x"):
             pass
         self.assertEqual(self.sleep_calls, [])
+
+
+# ------------------ INTERACTIVE MARK ACROSS THREAD POOLS ------------------
+
+class TestInteractiveAcrossPools(unittest.TestCase):
+    """A request that fans work out over a pool must keep its interactive mark.
+
+    Without this the work is throttled as background traffic: it gives up the
+    reserved interactive slots and starts waiting on the long-term budget, which
+    is how a document save ended up taking 294s behind a deep update while
+    single-batch saves on the same session stayed under a second.
+    """
+
+    def test_plain_submit_loses_the_interactive_mark(self):
+        # the behaviour being worked around -- if this ever fails, the stdlib
+        # started propagating context and submit_in_context can be dropped
+        with reqmod.interactive_requests():
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(reqmod.is_interactive) for _ in range(4)]
+                self.assertEqual([f.result() for f in futures], [False] * 4)
+
+    def test_submit_in_context_carries_the_interactive_mark(self):
+        with reqmod.interactive_requests():
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [reqmod.submit_in_context(pool, reqmod.is_interactive)
+                           for _ in range(4)]
+                self.assertEqual([f.result() for f in futures], [True] * 4)
+
+    def test_submit_in_context_keeps_background_work_background(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [reqmod.submit_in_context(pool, reqmod.is_interactive)
+                       for _ in range(4)]
+            self.assertEqual([f.result() for f in futures], [False] * 4)
+
+    def test_simultaneous_submissions_each_get_their_own_context(self):
+        # one Context cannot be entered by two threads at once, so sharing a
+        # single copy would raise "cannot enter context" here
+        barrier = threading.Barrier(4, timeout=10)
+
+        def wait_then_report():
+            barrier.wait()
+            return reqmod.is_interactive()
+
+        with reqmod.interactive_requests():
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = [reqmod.submit_in_context(pool, wait_then_report)
+                           for _ in range(4)]
+                self.assertEqual([f.result() for f in futures], [True] * 4)
+
+    def test_submit_in_context_passes_arguments_through(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            future = reqmod.submit_in_context(pool, lambda a, b=0: a + b, 2, b=3)
+            self.assertEqual(future.result(), 5)
+
+
+# ------------------ BUDGET WAIT VS CONCURRENCY SLOT ------------------
+
+class TestBudgetWaitReleasesSlot(unittest.TestCase):
+    """Waiting for the long-term budget must not occupy a concurrency slot.
+
+    acquire() used to take the slot first and sleep inside it, so once a host's
+    budget was spent every slot was held by a thread that was only sleeping --
+    max_in_flight stopped being a concurrency limit and became a count of idle
+    waiters. Real clock here: the point is what other threads observe while one
+    is parked.
+    """
+
+    URL = "https://example.com/x"
+
+    def _throttle(self, max_in_flight=1):
+        profile = reqmod.HostProfile(
+            initial_rps=1000.0, min_rps=0.1, max_rps=1000.0, bucket_capacity=1000.0,
+            ai_step=0.0, increase_every_s=999999.0, md_429=0.5, md_transient=0.9,
+            transient_cooldown_s=(0.0, 0.0),
+            burst_error_window_s=30.0, burst_error_threshold=3,
+            burst_md=0.7, burst_cooldown_s=(0.0, 0.0),
+            max_in_flight=max_in_flight,
+            # one token, then ~100s to earn the next: long enough that the
+            # waiter is certainly still parked when we look
+            target_rps=0.01, target_capacity=1.0,
+        )
+        return reqmod.AdaptiveThrottle(
+            profiles={"example.com:api": profile},
+            default_profile=profile,
+            resolver=reqmod.HostKeyResolver(),
+            logger=MagicMock(),
+            sleep_jitter=0.0,
+        )
+
+    def test_waiter_does_not_hold_the_slot(self):
+        th = self._throttle(max_in_flight=1)
+        with th.acquire(self.URL):      # spends the only budget token
+            pass
+
+        parked = threading.Event()
+        acquired = threading.Event()
+
+        def waiter():
+            parked.set()
+            with th.acquire(self.URL):
+                acquired.set()
+
+        thread = threading.Thread(target=waiter, daemon=True)
+        thread.start()
+        self.assertTrue(parked.wait(5))
+        time.sleep(0.3)                 # let it reach the budget wait
+
+        self.assertFalse(acquired.is_set(), "waiter should still be parked")
+
+        state = th._get_state(th.key_from(self.URL))
+        got_slot = state.sem.acquire(blocking=False)
+        if got_slot:
+            state.sem.release()
+        self.assertTrue(got_slot, "a call waiting for budget is holding a concurrency slot")
+
+    def test_interactive_call_is_not_blocked_by_a_parked_waiter(self):
+        # the case that mattered in production: background work parked on the
+        # budget must not keep a page from issuing
+        th = self._throttle(max_in_flight=1)
+        with th.acquire(self.URL):
+            pass
+
+        parked = threading.Event()
+
+        def waiter():
+            parked.set()
+            with th.acquire(self.URL):
+                pass
+
+        thread = threading.Thread(target=waiter, daemon=True)
+        thread.start()
+        self.assertTrue(parked.wait(5))
+        time.sleep(0.3)
+
+        done = threading.Event()
+
+        def interactive():
+            with reqmod.interactive_requests():
+                with th.acquire(self.URL):      # skips the budget entirely
+                    done.set()
+
+        caller = threading.Thread(target=interactive, daemon=True)
+        caller.start()
+        self.assertTrue(done.wait(5), "interactive call blocked behind a parked waiter")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,8 +24,15 @@ _logger = get_logger()
 # Interactive calls skip a host's long-term budget (target_rps) and, on hosts
 # with interactive_in_flight > 0, use their own concurrency slots, so a page
 # never queues behind background work that has used up the budget. They still
-# respect the host's instantaneous rate limit. A ContextVar is per thread, so
-# work handed to another thread stays background work.
+# respect the host's instantaneous rate limit.
+#
+# A ContextVar does not cross into a thread started by something else, so work
+# a request fans out over a pool loses this mark unless it is carried over
+# deliberately -- use submit_in_context() for that. Before it existed, a save
+# whose batch count tipped it into the pool dropped out of the interactive lane
+# mid-request and queued behind a deep update: measured at up to 294s on
+# 2026-12-29, while single-batch saves on the same session stayed under a
+# second.
 _interactive = contextvars.ContextVar("birddog_interactive_request", default=False)
 
 def set_interactive(value: bool = True) -> contextvars.Token:
@@ -46,6 +53,21 @@ def interactive_requests():
         yield
     finally:
         reset_interactive(token)
+
+def submit_in_context(executor, fn, /, *args, **kwargs):
+    """executor.submit(fn, ...) with the calling thread's context carried over.
+
+    Use this instead of executor.submit for any fan-out that makes throttled
+    calls, so the work is throttled the same way as the thread that asked for
+    it -- interactive work stays interactive, background work stays background.
+
+    Each submission gets its own copy of the context: one Context cannot be
+    entered by two threads at once (RuntimeError: cannot enter context), so a
+    single shared copy would fail every submission after the first. copy_context
+    is called here, on the submitting thread, which is what makes it the
+    caller's context that is captured.
+    """
+    return executor.submit(contextvars.copy_context().run, fn, *args, **kwargs)
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -488,52 +510,63 @@ class AdaptiveThrottle:
                 return Lease(self, host_key)
             sem = st.interactive_sem if interactive and st.interactive_sem else st.sem
 
+        # Wait for rate and budget BEFORE taking a concurrency slot.
+        #
+        # This used to acquire the slot first and sleep inside it, which makes
+        # max_in_flight mean the opposite of what it says: once a host's budget
+        # is spent, every slot is held by a thread that is only sleeping, so
+        # nothing can issue even while the host is idle. Waiting first means a
+        # slot is held only by a call that is ready to go.
+        #
+        # The token is spent here and the request goes out after the slot is
+        # granted, so a few can be held un-issued for a moment. That is bounded
+        # by bucket_capacity, and max_in_flight still caps what is actually in
+        # flight.
+        while True:
+            with self._lock:
+                now = _now()
+                st = self._get_state(host_key)
+
+                if st.blocked_until > now:
+                    sleep_s = st.blocked_until - now
+                    if max_wait is not None and sleep_s > max_wait:
+                        raise RateLimitedError(
+                            f"{host_key} rate limited for another {sleep_s:.0f}s", sleep_s)
+                else:
+                    self._refill(st, now)
+                    self._refill_budget(st, now)
+
+                    target_rps = st.profile.target_rps_at()
+                    has_primary = st.tokens >= 1.0
+                    # interactive calls are counted against the budget
+                    # but never wait for it
+                    has_budget = target_rps is None or interactive or st.budget_tokens >= 1.0
+
+                    if has_primary and has_budget:
+                        st.tokens -= 1.0
+                        if target_rps is not None:
+                            st.budget_tokens -= 1.0
+                        break
+
+                    waits = []
+                    if not has_primary:
+                        waits.append((1.0 - st.tokens) / max(st.rate_rps, 1e-9))
+                    if not has_budget:
+                        waits.append((1.0 - st.budget_tokens) / max(target_rps, 1e-9))
+                    sleep_s = max(waits)
+
+            if sleep_s > 0:
+                if self._sleep_jitter:
+                    sleep_s *= random.uniform(
+                        1.0 - self._sleep_jitter,
+                        1.0 + self._sleep_jitter,
+                    )
+                time.sleep(max(0.0, sleep_s))
+
+        # Cleared to send: now wait for a slot. Nothing between here and the
+        # Lease can raise, so the slot cannot be leaked.
         sem.acquire()
-
-        try:
-            while True:
-                with self._lock:
-                    now = _now()
-                    st = self._get_state(host_key)
-
-                    if st.blocked_until > now:
-                        sleep_s = st.blocked_until - now
-                        if max_wait is not None and sleep_s > max_wait:
-                            raise RateLimitedError(
-                                f"{host_key} rate limited for another {sleep_s:.0f}s", sleep_s)
-                    else:
-                        self._refill(st, now)
-                        self._refill_budget(st, now)
-
-                        target_rps = st.profile.target_rps_at()
-                        has_primary = st.tokens >= 1.0
-                        # interactive calls are counted against the budget
-                        # but never wait for it
-                        has_budget = target_rps is None or interactive or st.budget_tokens >= 1.0
-
-                        if has_primary and has_budget:
-                            st.tokens -= 1.0
-                            if target_rps is not None:
-                                st.budget_tokens -= 1.0
-                            return Lease(self, host_key, sem)
-
-                        waits = []
-                        if not has_primary:
-                            waits.append((1.0 - st.tokens) / max(st.rate_rps, 1e-9))
-                        if not has_budget:
-                            waits.append((1.0 - st.budget_tokens) / max(target_rps, 1e-9))
-                        sleep_s = max(waits)
-
-                if sleep_s > 0:
-                    if self._sleep_jitter:
-                        sleep_s *= random.uniform(
-                            1.0 - self._sleep_jitter,
-                            1.0 + self._sleep_jitter,
-                        )
-                    time.sleep(max(0.0, sleep_s))
-        except Exception:
-            sem.release()
-            raise
+        return Lease(self, host_key, sem)
 
     # ---------------------------------------------------------------------
     # reporting

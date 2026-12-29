@@ -31,7 +31,7 @@ from birddog.utility import (
     utc_now_dt,
     )
 from birddog.task import TaskManager
-from birddog.fetch import fetch_url
+from birddog.fetch import fetch_url, submit_in_context
 from birddog.store import KeyValueStore
 from birddog.pending_updates import PendingPageUpdates
 from birddog.env import env_table_name
@@ -1110,7 +1110,7 @@ def _run_concurrent(tasks, max_workers=4):
         return [tasks[0]()]
     results = [False] * len(tasks)
     with ThreadPoolExecutor(max_workers=min(len(tasks), max_workers)) as executor:
-        futures = {executor.submit(task): i for i, task in enumerate(tasks)}
+        futures = {submit_in_context(executor, task): i for i, task in enumerate(tasks)}
         for future in as_completed(futures):
             results[futures[future]] = future.result()
     return results

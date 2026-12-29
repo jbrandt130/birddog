@@ -27,7 +27,7 @@ from birddog.abstract_database import (
     Or,
     validate_where,
     )
-from birddog.fetch import fetch_url, make_session
+from birddog.fetch import fetch_url, make_session, submit_in_context
 from birddog.utility import json_size
 from birddog.timer import FunctionTimer
 
@@ -1240,7 +1240,8 @@ class NocoDBDatabase(Database):
                     _do_batch(batches[0])
                 else:
                     with ThreadPoolExecutor(max_workers=_max_workers) as executor:
-                        futures = [executor.submit(_do_batch, entry) for entry in batches]
+                        futures = [submit_in_context(executor, _do_batch, entry)
+                                   for entry in batches]
                         for future in as_completed(futures):
                             future.result()  # propagate exceptions
                 for entry in batches:
@@ -1307,7 +1308,8 @@ class NocoDBDatabase(Database):
                 result = _do_batch(batches[0])
             elif batches:
                 with ThreadPoolExecutor(max_workers=min(len(batches), _MAX_WORKERS)) as executor:
-                    futures = [executor.submit(_do_batch, batch) for batch in batches]
+                    futures = [submit_in_context(executor, _do_batch, batch)
+                               for batch in batches]
                     for future in as_completed(futures):
                         result.update(future.result())
 
@@ -1365,7 +1367,7 @@ class NocoDBDatabase(Database):
             fn(batches[0])
         elif batches:
             with ThreadPoolExecutor(max_workers=min(len(batches), _MAX_WORKERS)) as executor:
-                futures = [executor.submit(fn, b) for b in batches]
+                futures = [submit_in_context(executor, fn, b) for b in batches]
                 for future in as_completed(futures):
                     future.result()
 

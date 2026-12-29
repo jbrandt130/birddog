@@ -23,7 +23,7 @@ from birddog.utility import (
     is_linked,
     )
 from birddog.translate import translate_structure
-from birddog.fetch import fetch_url
+from birddog.fetch import fetch_url, submit_in_context
 from birddog.store import KeyValueStore
 
 from birddog.log import get_logger
@@ -991,7 +991,11 @@ def _check_page_existence_chunked(page_links, chunk_size=50):
     chunks = [titles[i:i+chunk_size] for i in range(0, len(titles), chunk_size)]
     if len(chunks) > 1:
         with ThreadPoolExecutor(max_workers=_EXISTENCE_CHECK_WORKERS) as pool:
-            responses = list(pool.map(query_chunk, chunks))
+            # submit_in_context, not pool.map: the chunks must stay throttled
+            # as whatever asked for them (see fetch.set_interactive). Results
+            # are read in submission order, as map() returned them.
+            futures = [submit_in_context(pool, query_chunk, chunk) for chunk in chunks]
+            responses = [future.result() for future in futures]
     else:
         responses = [query_chunk(chunk) for chunk in chunks]
 
