@@ -332,7 +332,12 @@ class SignificanceSweepManager(HeartbeatManager):
 _KILL_THRESHOLD_PATH = "resources/kill_thresholds.json"
 
 class KillSwitch(HeartbeatManager):
-    _HEARTBEAT_INTERVAL             = 30 # seconds
+    # Also the service log's flush cadence: load_logs() writes whatever is
+    # buffered before it reads, and this is the only caller that runs
+    # unattended, so the interval bounds how long a row can sit unwritten.
+    # One minute divides the shortest threshold window (5 min), so a missed
+    # flush can never hide more than a fifth of that window.
+    _HEARTBEAT_INTERVAL             = 60 # seconds
 
     def __init__(self, runtime):
         self._runtime = runtime

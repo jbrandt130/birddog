@@ -26,6 +26,11 @@ _SQLLITE_LOG_PATH = ".cache/logs.db"
 # point here, no in-process time. Expiry is not immediate -- DynamoDB usually
 # removes a row within 48 hours of its stamp -- so readers must still bound
 # their own queries by time, which load_logs() already does.
+# This module defines the logging system, so it logs through the stdlib logger
+# directly rather than get_logger(), which reconfigures handlers on each call.
+# Safe from recursion: this writes to stdout, not to the service-call log.
+_logger = logging.getLogger(__name__)
+
 _LOG_TTL_ATTRIBUTE = "expires_at"
 
 # How long a log row is kept. Owned here rather than in Runtime so the writers
@@ -338,8 +343,93 @@ def user_histogram(df):
 
 # SERVICE CALL LOGGING (abstract base class) ------------------------
 
+# A flush goes out when the oldest queued row reaches this age, or when this
+# many rows are queued, whichever comes first. The age bound is what normally
+# fires; the row cap is the backstop for a burst, and bounds the memory the
+# buffer can hold (~20k rows is a few MB on a t3.small).
+_SERVICE_LOG_FLUSH_SECONDS = 60.0
+_SERVICE_LOG_FLUSH_ROWS = 20000
+
+
+class _ServiceLogBuffer:
+    """Service-call rows waiting to be written, and the bounds that force them out.
+
+    Every service call is logged as one row, so a burst of queue work drives
+    thousands of single put_item calls a minute: 6,126 in one minute during the
+    2027-01-01 task drain, ~102 a second across 32 worker threads. That
+    exhausted boto3's 10-connection pool (58 "connection pool is full"
+    warnings) and raced the KillSwitch's query on the shared Table resource,
+    which surfaced as a malformed KeyConditionExpression and killed one
+    heartbeat.
+
+    Batching cuts the request count by ~25x, since BatchWriteItem carries 25
+    items. It does NOT reduce write capacity -- on-demand bills per item, and
+    the item count is unchanged -- but request count and connection pressure
+    are what caused the trouble.
+    """
+
+    def __init__(self, max_age_s=_SERVICE_LOG_FLUSH_SECONDS,
+                 max_rows=_SERVICE_LOG_FLUSH_ROWS):
+        self._max_age_s = max_age_s
+        self._max_rows = max_rows
+        self._rows = []
+        self._oldest = None
+        self._lock = threading.Lock()
+
+    def add(self, row):
+        """Queue one row. Returns True when the caller should flush now."""
+        with self._lock:
+            self._rows.append(row)
+            if self._oldest is None:
+                self._oldest = time.monotonic()
+            return self._due()
+
+    def _due(self):
+        """Whether a bound is reached. Caller holds the lock."""
+        if len(self._rows) >= self._max_rows:
+            return True
+        return (self._oldest is not None
+                and time.monotonic() - self._oldest >= self._max_age_s)
+
+    def drain(self):
+        """Take everything queued, leaving the buffer empty."""
+        with self._lock:
+            rows, self._rows, self._oldest = self._rows, [], None
+            return rows
+
+    def put_back(self, rows):
+        """Return rows a failed write did not deliver.
+
+        They go in front, being the older ones. Past the cap the oldest are
+        dropped rather than the newest: the KillSwitch reads recent rates, so
+        if the table stays unreachable the recent end is the part worth
+        keeping, and losing old samples beats growing without bound.
+        """
+        if not rows:
+            return
+        with self._lock:
+            self._rows = (rows + self._rows)[-self._max_rows:]
+            if self._oldest is None:
+                self._oldest = time.monotonic()
+
+    def __len__(self):
+        with self._lock:
+            return len(self._rows)
+
+
 class ServiceLogger:
+    """Records one row per service call, buffered and written in batches.
+
+    Buffering lives here rather than in the DynamoDB subclass so that local
+    development exercises the same path production does: an ordering mistake
+    around the flush would otherwise only ever show up in production.
+    Subclasses supply the row shape and the write.
+    """
+
     _logger = None
+
+    def __init__(self):
+        self._buffer = _ServiceLogBuffer()
 
     @staticmethod
     def get_logger():
@@ -350,7 +440,45 @@ class ServiceLogger:
                 ServiceLogger._logger = SQLLiteServiceLogger()
         return ServiceLogger._logger
 
-    def log_service_call(self, resouce, method, path, size, duration):
+    def log_service_call(self, resource, method, path, size, duration):
+        """Queue one service-call log entry.
+
+          - size: bytes (None -> 0)
+          - duration: seconds (float), stored as milliseconds (int)
+
+        The row is buffered, not written; it goes out on the next flush --
+        a bound in the buffer, or any read of the log (see flush()).
+        """
+        if self._buffer.add(self._row(resource, method, path, size, duration)):
+            self.flush()
+
+    def flush(self):
+        """Write whatever is buffered. Never raises; returns rows written.
+
+        Reads of the log call this first, so a window is complete by the time
+        it is queried. The KillSwitch flushes and then evaluates its
+        thresholds, and it has to evaluate either way -- so a failed write is
+        logged and the rows are kept for the next attempt, not propagated.
+        """
+        rows = self._buffer.drain()
+        if not rows:
+            return 0
+        try:
+            self._write_rows(rows)
+        except Exception:
+            _logger.exception(
+                f"{type(self).__name__}: could not write {len(rows)} buffered "
+                f"row(s); keeping them for the next flush")
+            self._buffer.put_back(rows)
+            return 0
+        return len(rows)
+
+    def _row(self, resource, method, path, size, duration):
+        """One buffered row, in whatever shape _write_rows() expects."""
+        raise NotImplementedError
+
+    def _write_rows(self, rows):
+        """Write a batch of rows. May raise; flush() handles the failure."""
         raise NotImplementedError
 
     def load_logs(self, start_time, end_time):
@@ -441,28 +569,33 @@ class SQLLiteServiceLogger(ServiceLogger):
             ''')
             conn.commit()
 
-    def log_service_call(self, resource, method, path, size, duration):
-        # timezone-aware ISO string; include microseconds for ordering fidelity
-        timestamp = datetime.now(UTC).isoformat(timespec="microseconds")
+    def _row(self, resource, method, path, size, duration):
+        return (
+            # timezone-aware ISO string, microseconds for ordering fidelity;
+            # stamped when the call happened, not when it is written
+            datetime.now(UTC).isoformat(timespec="microseconds"),
+            resource,
+            method,
+            path,
+            int(size or 0),
+            int((duration or 0) * 1000),  # ms, consistent with your other loggers
+        )
 
+    def _write_rows(self, rows):
         with self._lock, sqlite3.connect(self._db_path) as conn:
-            conn.execute(
+            conn.executemany(
                 '''
                 INSERT INTO service_logs (timestamp, resource, method, path, size, duration)
                 VALUES (?, ?, ?, ?, ?, ?)
                 ''',
-                (
-                    timestamp,
-                    resource,
-                    method,
-                    path,
-                    int(size or 0),
-                    int((duration or 0) * 1000),  # ms, consistent with your other loggers
-                )
+                rows,
             )
             conn.commit()
 
     def load_logs(self, start_time, end_time):
+        # buffered rows belong in the window being asked about
+        self.flush()
+
         start_s = _iso_utc(start_time)
         end_s   = _iso_utc(end_time)
 
@@ -479,6 +612,9 @@ class SQLLiteServiceLogger(ServiceLogger):
         return df
 
     def truncate(self, cutoff):
+        # flush before deleting rather than writing the rows back afterwards
+        self.flush()
+
         # Accept str or datetime; normalize to full ISO-8601 UTC with microseconds (how this table writes)
         cutoff_s = _to_iso_utc_str(cutoff)
 
@@ -494,55 +630,66 @@ class SQLLiteServiceLogger(ServiceLogger):
 
 _DYNAMODB_SERVICE_TABLE_NAME = "birddog_service_logs"
 
+
 class DynamoDBServiceLogger(ServiceLogger):
     def __init__(self, table_name=_DYNAMODB_SERVICE_TABLE_NAME):
         super().__init__()
         self._ensure_dynamodb_log_table(table_name)
         self._table = boto3.resource("dynamodb").Table(table_name)
+        # guards every call against _table: boto3 resources are not
+        # thread-safe, and before this only put_item took the lock while
+        # load_logs() and truncate() queried without it
         self._lock = threading.Lock()
+        self._buffer = _ServiceLogBuffer()
 
-    def log_service_call(self, resource, method, path, size, duration):
-        """
-        Store one service-call log entry.
-          - size: bytes (None -> 0)
-          - duration: seconds (float) -> stored as milliseconds (int), mirroring SQLite/Event logger
-        """
-        timestamp = datetime.utcnow().isoformat()
+    def _row(self, resource, method, path, size, duration):
+        return {
+            "PK": "LOG",
+            # stamped when the call happened, not when it is written, so
+            # retention and the query window both measure from the call
+            "timestamp": datetime.utcnow().isoformat(),
+            "resource": resource,
+            "method": method,
+            "path": path,
+            "size": int(size or 0),
+            "duration": int((duration or 0) * 1000),
+            _LOG_TTL_ATTRIBUTE: _ttl_stamp(),
+        }
+
+    def _write_rows(self, rows):
         with self._lock:
-            self._table.put_item(Item={
-                "PK": "LOG",
-                "timestamp": timestamp,
-                "resource": resource,
-                "method": method,
-                "path": path,
-                "size": int(size or 0),
-                "duration": int((duration or 0) * 1000),
-                _LOG_TTL_ATTRIBUTE: _ttl_stamp(),
-            })
+            with self._table.batch_writer() as batch:
+                for row in rows:
+                    batch.put_item(Item=row)
 
     def load_logs(self, start_time, end_time):
         """
         Load logs in [start_time, end_time] (inclusive) into a pandas DataFrame.
         Accepts datetimes or ISO8601 strings. Returns an empty DF if none found.
+
+        Buffered rows are written first, so the window asked about is complete
+        when it is read. Without that the most recent minute would be missing
+        and the KillSwitch would read a rate up to a fifth low.
         """
+        self.flush()
+
         if isinstance(start_time, datetime):
             start_time = start_time.isoformat()
         if isinstance(end_time, datetime):
             end_time = end_time.isoformat()
 
-        response = self._table.query(
-            KeyConditionExpression=Key("PK").eq("LOG") & Key("timestamp").between(start_time, end_time)
-        )
+        condition = Key("PK").eq("LOG") & Key("timestamp").between(start_time, end_time)
+        with self._lock:
+            response = self._table.query(KeyConditionExpression=condition)
+            items = response.get("Items", [])
 
-        items = response.get("Items", [])
-
-        # Pagination
-        while "LastEvaluatedKey" in response:
-            response = self._table.query(
-                KeyConditionExpression=Key("PK").eq("LOG") & Key("timestamp").between(start_time, end_time),
-                ExclusiveStartKey=response["LastEvaluatedKey"]
-            )
-            items.extend(response.get("Items", []))
+            # Pagination
+            while "LastEvaluatedKey" in response:
+                response = self._table.query(
+                    KeyConditionExpression=condition,
+                    ExclusiveStartKey=response["LastEvaluatedKey"]
+                )
+                items.extend(response.get("Items", []))
 
         df = pd.DataFrame(items)
         if not df.empty:
@@ -588,6 +735,10 @@ class DynamoDBServiceLogger(ServiceLogger):
         waiter.wait(TableName=table_name)
 
     def truncate(self, cutoff):
+        # buffered rows are older than anything written from here on, so flush
+        # before deleting rather than leaving them to be written back after
+        self.flush()
+
         # Match stored format: this table writes naive utcnow().isoformat()
         cutoff_s = _to_iso_utc_str(cutoff)
 
@@ -601,16 +752,17 @@ class DynamoDBServiceLogger(ServiceLogger):
             if exclusive_start_key:
                 kwargs["ExclusiveStartKey"] = exclusive_start_key
 
-            resp = self._table.query(**kwargs)
-            items = resp.get("Items", [])
+            with self._lock:
+                resp = self._table.query(**kwargs)
+                items = resp.get("Items", [])
 
-            if not items:
-                break
+                if not items:
+                    break
 
-            with self._table.batch_writer() as batch:
-                for it in items:
-                    batch.delete_item(Key={"PK": it["PK"], "timestamp": it["timestamp"]})
-                    deleted += 1
+                with self._table.batch_writer() as batch:
+                    for it in items:
+                        batch.delete_item(Key={"PK": it["PK"], "timestamp": it["timestamp"]})
+                        deleted += 1
 
             exclusive_start_key = resp.get("LastEvaluatedKey")
             if not exclusive_start_key:
