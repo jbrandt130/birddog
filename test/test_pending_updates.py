@@ -210,6 +210,18 @@ class PendingPageUpdatesBatchingTests(unittest.TestCase):
         self.pending.add(self.TITLES)
         self.assertEqual(self.kv.calls, ["get_many"])
 
+    def test_unissued_reads_once(self):
+        self.pending.add(self.TITLES)
+        self.kv.calls.clear()
+        self.pending.unissued(["DBU_x"])
+        self.assertEqual(self.kv.calls, ["get_all"])
+
+    def test_mark_issued_reads_and_writes_once(self):
+        self.pending.add(self.TITLES)
+        self.kv.calls.clear()
+        self.pending.mark_issued(self.TITLES, "DBU_x")
+        self.assertEqual(self.kv.calls, ["get_many", "insert_many"])
+
     def test_clear_removes_in_one_call(self):
         self.pending.add(self.TITLES)
         self.kv.calls.clear()
@@ -318,9 +330,22 @@ class _FakeRuntime:
         self.database_auto_update_enabled = True
         self.page_lru = _FakeLRU()
         self.update_calls = []
+        self.live_tasks = []
+        self._issued = 0
 
     def update_to_database(self, titles, deep=False, update_locations=False):
         self.update_calls.append(list(titles))
+        self._issued += 1
+        name = f"DBU_test{self._issued}"
+        self.live_tasks.append(name)
+        return name
+
+    def active_database_update_names(self):
+        return list(self.live_tasks)
+
+    def finish_updates(self):
+        """Every task queued so far has left the active set."""
+        self.live_tasks = []
 
     def lookup_by_title(self, title):
         return None
@@ -369,9 +394,11 @@ class HeartbeatReissuesUnconfirmedTests(unittest.TestCase):
         self.assertEqual(len(self.manager._runtime.update_calls), 1)
 
         # nothing new from the wiki, and the title is no longer in the
-        # child-link pending list -- it must still go out again
+        # child-link pending list -- it must still go out again once the task
+        # that was carrying it is no longer in flight
         self.assertEqual(
             self.manager._kv_store.get_all(self.manager._PENDING_TITLE_UPDATES), [])
+        self.manager._runtime.finish_updates()
         self.manager.heartbeat()
         self.assertEqual(self.manager._runtime.update_calls,
                          [["ДАЖО/1/90"], ["ДАЖО/1/90"]])
@@ -416,12 +443,90 @@ class HeartbeatReissuesUnconfirmedTests(unittest.TestCase):
         self.assertEqual((still_pending, given_up), ([reported], []))
         self.assertEqual(pending._entry(reported)["requeues"], 1)
 
+    def test_no_duplicate_task_while_one_is_live(self):
+        """The 2026-12-29 amplifier.
+
+        The heartbeat re-issues its whole pending set, so a title waiting
+        behind a long task used to collect a fresh copy of that task every
+        five minutes -- 42 live DBU_ tasks for one batch of ~1,440 titles,
+        2,841 subtasks of identical work, which starved the queue until the
+        copies stalled each other and 1,372 titles were discarded.
+        """
+        self._seed_pending_title("Архів:ДАЖО/1/90")
+        self.manager.heartbeat()
+        for _ in range(5):
+            self.manager.heartbeat()
+        self.assertEqual(self.manager._runtime.update_calls, [["ДАЖО/1/90"]],
+                         "a title already held by a live task must not be re-issued")
+
+    def test_a_new_title_goes_out_while_another_task_is_live(self):
+        # the guard is per title, not a global lock: work must keep flowing
+        self._seed_pending_title("Архів:ДАЖО/1/90")
+        self.manager.heartbeat()
+        self._seed_pending_title("Архів:ДАЖО/1/91")
+        self.manager.heartbeat()
+        self.assertEqual(self.manager._runtime.update_calls,
+                         [["ДАЖО/1/90"], ["ДАЖО/1/91"]])
+
+    def test_a_failed_title_goes_out_again_while_other_tasks_live(self):
+        # record_failure() drops the stamp, so a title whose round failed is
+        # re-issuable even though the task that carried it is still listed
+        self._seed_pending_title("Архів:ДАЖО/1/90")
+        self.manager.heartbeat()
+        self.manager._pending_db_updates.record_failure([_normalize_title("Архів:ДАЖО/1/90")])
+        self.manager.heartbeat()
+        self.assertEqual(len(self.manager._runtime.update_calls), 2)
+
     def test_nothing_queued_when_auto_update_is_disabled(self):
         self.manager._runtime.database_auto_update_enabled = False
         self._seed_pending_title("Архів:ДАЖО/1/90")
         self.manager.heartbeat()
         self.assertEqual(self.manager._runtime.update_calls, [])
         self.assertEqual(self.manager._pending_db_updates.titles(), [])
+
+
+class PendingPageUpdatesIssueTests(unittest.TestCase):
+    """unissued() and mark_issued(): one live task per title, liveness-checked."""
+
+    def setUp(self):
+        self.kv = _store(self)
+        self.pending = PendingPageUpdates(self.kv)
+        self.pending.add(["a/1/1", "a/1/2"])
+
+    def test_unstamped_titles_are_all_issuable(self):
+        self.assertEqual(sorted(self.pending.unissued([])), ["a/1/1", "a/1/2"])
+
+    def test_a_title_held_by_a_live_task_is_not_issuable(self):
+        self.pending.mark_issued(["a/1/1"], "DBU_x")
+        self.assertEqual(self.pending.unissued(["DBU_x"]), ["a/1/2"])
+
+    def test_a_title_whose_task_died_is_issuable_again(self):
+        self.pending.mark_issued(["a/1/1"], "DBU_x")
+        # the stamp is checked against what is live, not treated as a flag, so
+        # a task that died without settling its titles cannot strand them
+        self.assertEqual(sorted(self.pending.unissued(["DBU_other"])),
+                         ["a/1/1", "a/1/2"])
+
+    def test_mark_issued_keeps_the_requeue_count(self):
+        self.pending.record_failure(["a/1/1"])
+        self.pending.mark_issued(["a/1/1"], "DBU_x")
+        self.assertEqual(self.pending._entry("a/1/1"),
+                         {"requeues": 1, "task": "DBU_x"})
+
+    def test_mark_issued_does_not_resurrect_a_cleared_title(self):
+        # a title confirmed between being issued and being stamped stays gone
+        self.pending.clear(["a/1/1"])
+        self.pending.mark_issued(["a/1/1", "a/1/2"], "DBU_x")
+        self.assertEqual(self.pending.titles(), ["a/1/2"])
+
+    def test_mark_issued_without_a_task_name_is_a_no_op(self):
+        self.pending.mark_issued(["a/1/1"], None)
+        self.assertEqual(self.pending._entry("a/1/1"), {"requeues": 0})
+
+    def test_record_failure_drops_the_stamp(self):
+        self.pending.mark_issued(["a/1/1"], "DBU_x")
+        self.pending.record_failure(["a/1/1"])
+        self.assertEqual(self.pending._entry("a/1/1"), {"requeues": 1})
 
 
 if __name__ == "__main__":

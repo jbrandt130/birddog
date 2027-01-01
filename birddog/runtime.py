@@ -199,10 +199,15 @@ class PageUpdateManager(HeartbeatManager):
         if self._runtime.database_auto_update_enabled:
             if pending_updates:
                 self._pending_db_updates.add([item[0] for item in pending_updates])
-            unconfirmed = self._pending_db_updates.titles()
+            # only what no live task is already working on: re-issuing the
+            # whole set stacked a duplicate task every five minutes, and the
+            # duplicates starved the queue badly enough to stall each other
+            unconfirmed = self._pending_db_updates.unissued(
+                self._runtime.active_database_update_names())
             if unconfirmed:
                 _logger.info(f"PageUpdateManager: queueing database update for {len(unconfirmed)} title(s)")
-                self._runtime.update_to_database(unconfirmed, deep=False)
+                task_name = self._runtime.update_to_database(unconfirmed, deep=False)
+                self._pending_db_updates.mark_issued(unconfirmed, task_name)
 
         error_count = 0
         for title, update in pending_updates:
@@ -590,8 +595,24 @@ class Runtime:
         return _ENABLE_DB_SYNC and _ENABLE_DB_AUTO_UPDATE
 
     def update_to_database(self, titles, deep=False, update_locations=False):
+        """Queues a database update and returns its task name, or None."""
         if self.database_update_enabled:
-            self._database_update_manager.start_update(titles, deep, update_locations=update_locations)
+            return self._database_update_manager.start_update(
+                titles, deep, update_locations=update_locations)
+        return None
+
+    def active_database_update_names(self):
+        """The names of the database-update tasks currently in flight.
+
+        Read from active_tasks() and not status(): status() loads the whole
+        db_update namespace, tens of megabytes of progress records, which is
+        far too much to pull on every heartbeat.
+        """
+        if not self.database_update_enabled:
+            return []
+        return [task.get("name")
+                for task in self._database_update_manager.active_tasks()
+                if task.get("name")]
 
     def update_documents_to_database(self, doc_urls, update_locations=False):
         if self.database_update_enabled:

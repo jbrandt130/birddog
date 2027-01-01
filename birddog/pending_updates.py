@@ -137,8 +137,8 @@ class PendingPageUpdates:
         if fresh:
             self._kv.insert_many(_NAMESPACE, fresh)
 
-    def titles(self):
-        """Every title still waiting for a confirmed update, as canonical keys.
+    def _rows(self):
+        """Every stored row as (key, value), in canonical key form.
 
         A key still in the pre-fix form (namespace attached) is migrated here
         rather than by hand, because it would never be matched by clear() and so
@@ -160,7 +160,52 @@ class PendingPageUpdates:
                 self._kv.insert_many(_NAMESPACE, fresh)
             self._kv.remove_many(_NAMESPACE, list(stale))
             rows = self._kv.get_all(_NAMESPACE)
-        return [key for key, _ in rows]
+        return rows
+
+    def titles(self):
+        """Every title still waiting for a confirmed update, as canonical keys."""
+        return [key for key, _ in self._rows()]
+
+    def unissued(self, live_task_names):
+        """The pending titles that no live task is already working on.
+
+        The heartbeat re-issues its whole pending set, so without this a title
+        waiting behind a long task collects a fresh copy of that task every
+        five minutes: on 2026-12-29 one batch of ~1,440 titles had 42 live
+        DBU_ tasks against it, 2,841 subtasks of identical work. That is what
+        starved the queue until each copy stalled, and three stalled copies
+        spent _MAX_REQUEUES within minutes and discarded 1,372 titles.
+
+        A title is issuable when its entry carries no task stamp, or when the
+        task named is no longer live. Liveness rather than a flag, so a stamp
+        whose task died self-heals instead of stranding the title for ever.
+        """
+        live = set(live_task_names or ())
+        return [key for key, value in self._rows()
+                if (self._decode(key, value) or {}).get("task") not in live]
+
+    def mark_issued(self, titles, task_name):
+        """Record that task_name is the live task for titles.
+
+        Keeps each title's requeue count: the stamp says who is working on a
+        title, not that it has been retried. Only titles still tracked here
+        are stamped, so one that was confirmed and cleared between being
+        issued and being stamped stays gone.
+        """
+        if not task_name:
+            return
+        keys = list(dict.fromkeys(_key(title) for title in titles))
+        if not keys:
+            return
+        stamped = {}
+        for key, entry in self._stored(keys).items():
+            try:
+                requeues = int(entry.get("requeues", 0))
+            except (TypeError, ValueError):
+                requeues = 0
+            stamped[key] = json.dumps({"requeues": requeues, "task": task_name})
+        if stamped:
+            self._kv.insert_many(_NAMESPACE, stamped)
 
     def clear(self, titles):
         """Forget titles whose update is confirmed done, or was cancelled.
