@@ -17,6 +17,8 @@ genuinely bad page cannot spin forever.
 
 import json
 
+from datetime import datetime, timezone
+
 from birddog.store import KeyValueStore
 from birddog.wiki import canonicalize_title
 from birddog.log import get_logger
@@ -24,6 +26,8 @@ from birddog.log import get_logger
 _logger = get_logger()
 
 _NAMESPACE = "pending_db_updates"
+# titles we have stopped retrying, kept so that giving up is recoverable
+STALE_NAMESPACE = "stale_db_updates"
 
 
 def _key(title):
@@ -217,12 +221,47 @@ class PendingPageUpdates:
         if keys:
             self._kv.remove_many(_NAMESPACE, keys)
 
-    def record_failure(self, titles):
+    def stale(self):
+        """Titles we stopped retrying, as {title: record}.
+
+        A record, not live state: a later success does not erase it, so this
+        is the history of what went stale and when. Clear it deliberately
+        with clear_stale() once the pages have been dealt with.
+        """
+        return {key: (self._decode(key, value) or {})
+                for key, value in self._kv.get_all(STALE_NAMESPACE)}
+
+    def clear_stale(self, titles):
+        """Forget the stale records for titles that have been dealt with."""
+        keys = list(dict.fromkeys(_key(title) for title in titles))
+        if keys:
+            self._kv.remove_many(STALE_NAMESPACE, keys)
+
+    def _remember_stale(self, keys, reason):
+        """Keep a durable record of each title whose budget is spent.
+
+        Giving up used to be a plain delete, with the titles named only in one
+        ERROR line -- and that line dumps every title, so on 2027-01-01, when
+        1,372 of them went at once, it truncated at ~6 KB mid-character and
+        lost four fifths of the only record of what had gone stale. Recovery
+        then depended on guessing the scope from the survivors.
+        """
+        stamp = datetime.now(timezone.utc).isoformat()
+        self._kv.insert_many(STALE_NAMESPACE, {
+            key: json.dumps({"at": stamp, "reason": str(reason) if reason else None})
+            for key in keys})
+
+    def record_failure(self, titles, reason=None):
         """Count one failed round against each title.
 
         Returns (still_pending, given_up).  Titles that are not tracked here
         at all -- a manual /database_update, say -- are ignored: nobody asked
         for them to be retried.
+
+        Only call this for work that actually ran and failed. A subtask the
+        stall expiry failed never reached the database, so it is no evidence
+        about the page and must not spend its budget -- see
+        DatabaseUpdateManager._settle_pending_page_updates.
         """
         if not titles:
             return [], []
@@ -255,4 +294,5 @@ class PendingPageUpdates:
             self._kv.insert_many(_NAMESPACE, bumped)
         if spent:
             self._kv.remove_many(_NAMESPACE, spent)
+            self._remember_stale(spent, reason)
         return still_pending, given_up

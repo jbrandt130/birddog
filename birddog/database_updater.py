@@ -33,7 +33,7 @@ from birddog.utility import (
 from birddog.task import TaskManager
 from birddog.fetch import fetch_url, submit_in_context
 from birddog.store import KeyValueStore
-from birddog.pending_updates import PendingPageUpdates
+from birddog.pending_updates import PendingPageUpdates, STALE_NAMESPACE
 from birddog.env import env_table_name
 
 from birddog.log import get_logger
@@ -2077,16 +2077,23 @@ class DatabaseUpdateManager(TaskManager):
             self._start_location_update(subtasks)
 
     def _settle_pending_page_updates(self, subtasks, is_cancelled):
-        """Retire confirmed page titles; leave failed ones pending for retry.
+        """Retire confirmed page titles; leave the rest pending for retry.
 
         This is the half of the fix that lives on the worker side: a title
         stays in the pending set until its own subtask reports "completed",
         so a batch lost to an unreachable database comes back round on a
         later PageUpdateManager heartbeat rather than being dropped when the
         task queue exhausts its retry cap.
+
+        Failures are of two kinds and only one of them counts. A subtask that
+        ran and failed spends a round of its titles' retry budget. A subtask
+        the stall expiry failed never ran at all, so it carries no evidence
+        about those pages and spends nothing -- the titles simply stay pending.
         """
         done = []
         failed = []
+        unreached = []
+        errors = []
         for subtask in subtasks:
             payload = subtask.get("payload") or {}
             if payload.get("kind") != self._PAGE_UPDATE_KIND:
@@ -2098,25 +2105,49 @@ class DatabaseUpdateManager(TaskManager):
                 # asked us to stop
                 done.extend(titles)
             elif status == "failed":
-                failed.extend(titles)
+                if subtask.get("unreached"):
+                    unreached.extend(titles)
+                else:
+                    failed.extend(titles)
+                    if subtask.get("error"):
+                        errors.append(subtask["error"])
 
         if done:
             self._pending_page_updates.clear(done)
         # a title can appear in both a completed and a failed batch of the
         # same task; the completed one did the work, so don't count it against
         # the title's retry budget
-        failed = [title for title in failed if title not in set(done)]
+        settled = set(done)
+        failed = [title for title in failed if title not in settled]
+        # A subtask the stall expiry failed never ran: nothing was attempted
+        # against the database, so it is evidence about the queue and not
+        # about these pages, and spending their budget on it is what discarded
+        # 1,372 titles on 2027-01-01 -- three stalled duplicates of one task,
+        # minutes apart, and the whole set was declared stale. They stay
+        # pending and go out again once no live task holds them.
+        unreached = [title for title in unreached
+                     if title not in settled and title not in set(failed)]
+        if unreached:
+            _logger.warning(
+                f"DatabaseUpdateManager: {len(unreached)} page update(s) never ran "
+                f"(task stalled); left pending, no failure counted"
+            )
         if failed:
-            still_pending, given_up = self._pending_page_updates.record_failure(failed)
+            still_pending, given_up = self._pending_page_updates.record_failure(
+                failed, reason=errors[0] if errors else None)
             if still_pending:
                 _logger.warning(
                     f"DatabaseUpdateManager: {len(still_pending)} page update(s) failed, "
                     f"left pending for retry: {still_pending}"
                 )
             if given_up:
+                # the list goes to the store, not in here: this line used to
+                # name every title and truncated at ~6 KB when it mattered
                 _logger.error(
                     f"DatabaseUpdateManager: giving up on {len(given_up)} page update(s) "
-                    f"after repeated failures, database is now stale for: {given_up}"
+                    f"after repeated failures; the database is now stale for them. "
+                    f"Recorded in '{STALE_NAMESPACE}' for re-running; first few: "
+                    f"{given_up[:10]}"
                 )
 
     def _start_location_update(self, subtasks):

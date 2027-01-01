@@ -793,6 +793,10 @@ class TaskManager(HeartbeatManager):
                     self._ack_subtask(subtask)
                     continue
                 try:
+                    # the caller needs to tell this apart from a subtask that
+                    # ran and failed: this one never ran, so it is evidence
+                    # about the queue, not about the work in it
+                    subtask["unreached"] = True
                     self._mark_subtask_failed(subtask, error=error, finalize=False)
                     failed += 1
                 except Exception:

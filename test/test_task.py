@@ -286,6 +286,19 @@ class TestStalledTaskExpiry(unittest.TestCase):
         self.assertEqual(len(subtasks), 4)
         self.assertEqual([s["status"] for s in subtasks], ["failed"] * 4)
 
+    def test_expired_subtasks_are_marked_unreached(self):
+        # the caller must be able to tell "never ran" from "ran and failed":
+        # DatabaseUpdateManager refuses to spend a page's retry budget on the
+        # first, and counting it anyway discarded 1,372 titles on 2027-01-01
+        mgr = self._manager()
+        task_id = mgr.create("stalled", [{"n": i} for i in range(4)])
+        self._backdate(mgr, task_id)
+        mgr._reap_completed_tasks()
+
+        _, subtasks, _ = mgr.completed[0]
+        self.assertTrue(all(s.get("unreached") for s in subtasks),
+                        "a subtask the expiry failed never ran")
+
     def test_failed_subtasks_keep_their_payload(self):
         # complete_task reads payload["titles"] to know what did not land, so a
         # synthesized failure with no payload would lose the titles silently

@@ -243,7 +243,9 @@ class PendingPageUpdatesBatchingTests(unittest.TestCase):
             self.pending.record_failure(self.TITLES)
         self.kv.calls.clear()
         still_pending, given_up = self.pending.record_failure(self.TITLES)
-        self.assertEqual(self.kv.calls, ["get_many", "remove_many"])
+        # the extra write is the stale record: giving up keeps the list rather
+        # than leaving it to a log line that truncates
+        self.assertEqual(self.kv.calls, ["get_many", "remove_many", "insert_many"])
         self.assertEqual(still_pending, [])
         self.assertEqual(len(given_up), len(self.TITLES))
         self.assertEqual(self.pending.titles(), [])
@@ -259,14 +261,19 @@ class SettlePendingPageUpdatesTests(unittest.TestCase):
         self.manager = DatabaseUpdateManager.__new__(DatabaseUpdateManager)
         self.manager._pending_page_updates = self.pending
 
-    def _subtask(self, status, titles, kind=None):
-        return {
+    def _subtask(self, status, titles, kind=None, unreached=False, error=None):
+        subtask = {
             "status": status,
             "payload": {
                 "kind": kind or DatabaseUpdateManager._PAGE_UPDATE_KIND,
                 "titles": titles,
             },
         }
+        if unreached:
+            subtask["unreached"] = True
+        if error:
+            subtask["error"] = error
+        return subtask
 
     def test_completed_subtask_retires_its_titles(self):
         self.pending.add(["A", "B"])
@@ -296,6 +303,58 @@ class SettlePendingPageUpdatesTests(unittest.TestCase):
         self.assertEqual(self.pending.titles(), [])
         # and it did not also burn a retry on the way out
         self.assertEqual(self.pending._entry("A"), None)
+
+    def test_unreached_subtask_does_not_spend_the_budget(self):
+        """The guard.
+
+        A subtask the stall expiry failed never ran, so nothing was attempted
+        against the database and it says nothing about these pages. Counting
+        it is what discarded 1,372 titles on 2027-01-01: three stalled
+        duplicates of one task, minutes apart, spent the whole budget.
+        """
+        self.pending.add(["A"])
+        for _ in range(_MAX_REQUEUES * 3):
+            self.manager._settle_pending_page_updates(
+                [self._subtask("failed", ["A"], unreached=True)], is_cancelled=False)
+        self.assertEqual(self.pending.titles(), ["A"])
+        self.assertEqual(self.pending._entry("A"), {"requeues": 0})
+        self.assertEqual(self.pending.stale(), {})
+
+    def test_a_real_failure_still_spends_the_budget(self):
+        # the guard must not disarm the budget for work that did run
+        self.pending.add(["A"])
+        for _ in range(_MAX_REQUEUES):
+            self.manager._settle_pending_page_updates(
+                [self._subtask("failed", ["A"])], is_cancelled=False)
+        self.assertEqual(self.pending.titles(), [])
+
+    def test_a_title_that_also_really_failed_is_counted_once(self):
+        self.pending.add(["A"])
+        self.manager._settle_pending_page_updates([
+            self._subtask("failed", ["A"], unreached=True),
+            self._subtask("failed", ["A"]),
+        ], is_cancelled=False)
+        self.assertEqual(self.pending._entry("A"), {"requeues": 1})
+
+    def test_unreached_title_completed_in_another_batch_is_retired(self):
+        self.pending.add(["A"])
+        self.manager._settle_pending_page_updates([
+            self._subtask("completed", ["A"]),
+            self._subtask("failed", ["A"], unreached=True),
+        ], is_cancelled=False)
+        self.assertEqual(self.pending.titles(), [])
+
+    def test_giving_up_records_the_title_as_stale(self):
+        # the list must outlive the log line, which truncated when it mattered
+        self.pending.add(["A"])
+        for _ in range(_MAX_REQUEUES):
+            self.manager._settle_pending_page_updates(
+                [self._subtask("failed", ["A"], error="HTTP 503")], is_cancelled=False)
+        self.assertEqual(self.pending.titles(), [])
+        stale = self.pending.stale()
+        self.assertEqual(list(stale), ["A"])
+        self.assertEqual(stale["A"]["reason"], "HTTP 503")
+        self.assertTrue(stale["A"]["at"])
 
     def test_cancelled_task_retires_its_titles(self):
         # a cancel is deliberate; don't keep retrying it
@@ -522,6 +581,25 @@ class PendingPageUpdatesIssueTests(unittest.TestCase):
     def test_mark_issued_without_a_task_name_is_a_no_op(self):
         self.pending.mark_issued(["a/1/1"], None)
         self.assertEqual(self.pending._entry("a/1/1"), {"requeues": 0})
+
+    def test_a_title_still_pending_is_not_recorded_stale(self):
+        self.pending.record_failure(["a/1/1"])
+        self.assertEqual(self.pending.stale(), {})
+
+    def test_clear_stale_forgets_the_record(self):
+        for _ in range(_MAX_REQUEUES):
+            self.pending.record_failure(["a/1/1"])
+        self.assertEqual(list(self.pending.stale()), ["a/1/1"])
+        self.pending.clear_stale(["a/1/1"])
+        self.assertEqual(self.pending.stale(), {})
+
+    def test_a_later_success_leaves_the_stale_record_alone(self):
+        # it is a record of what went stale and when, not live state
+        for _ in range(_MAX_REQUEUES):
+            self.pending.record_failure(["a/1/1"])
+        self.pending.add(["a/1/1"])
+        self.pending.clear(["a/1/1"])
+        self.assertEqual(list(self.pending.stale()), ["a/1/1"])
 
     def test_record_failure_drops_the_stamp(self):
         self.pending.mark_issued(["a/1/1"], "DBU_x")
