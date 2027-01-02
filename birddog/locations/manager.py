@@ -177,13 +177,18 @@ class LocationUpdateManager(TaskManager):
         # per-task totals: the per-batch update_locations lines are 20 docs
         # each, which is too fine-grained to read throughput from
         totals = {"docs": 0, "updated": 0, "unchanged": 0, "empty": 0, "errors": 0, "not_found": 0}
-        failed_batches = cancelled_batches = 0
+        failed_batches = cancelled_batches = unreached_batches = 0
         rate_limit_wait_s = 0.0
         for subtask in subtasks:
             payload = subtask.get("payload") or {}
             totals["docs"] += len(payload.get("urls", []))
             if subtask.get("status") == "failed":
-                failed_batches += 1
+                # counted apart from a batch that ran and failed: this one
+                # says the task ran out of time, nothing about its documents
+                if subtask.get("unreached"):
+                    unreached_batches += 1
+                else:
+                    failed_batches += 1
             elif subtask.get("status") == "cancelled" or payload.get("cancelled"):
                 cancelled_batches += 1
             for key in ("updated", "unchanged", "empty", "errors", "not_found"):
@@ -195,19 +200,40 @@ class LocationUpdateManager(TaskManager):
             f"{totals['docs']} docs in {elapsed} (rate-limit waits {rate_limit_wait_s:.0f}s): "
             f"found={totals['updated'] + totals['unchanged']} (updated={totals['updated']}) "
             f"none={totals['empty']} failed={totals['errors']} not_found={totals['not_found']}, "
-            f"batches: {len(subtasks)} total, {failed_batches} failed, {cancelled_batches} cancelled"
+            f"batches: {len(subtasks)} total, {failed_batches} failed, "
+            f"{cancelled_batches} cancelled, {unreached_batches} never ran"
         )
 
     def _mark_failed_batches(self, subtasks):
         # a batch that ran out of TaskManager retries never recorded a status
         # for its documents. Mark them failed: left pending, the sweep would
         # pick the same documents up again first every time (it takes the
-        # oldest), and could keep retrying them forever. Rate limits don't
-        # end up here -- those are waited out inside the subtask.
-        urls = []
+        # oldest), and could keep retrying them forever.
+        #
+        # Except for a batch the stall expiry failed, which never ran at all.
+        # The comment here used to say rate limits could not reach this path,
+        # being waited out inside the subtask -- but waiting them out is
+        # exactly what trips the expiry: Groq's free tier allows 100 requests
+        # a day, a sweep of 100 docs takes about 5.7 hours against it, and
+        # TaskManager fails a task making no progress for 2 hours. On
+        # 2027-01-01 that marked 40 documents failed, 4 batches of a single
+        # task, which is most of the 68 failures on production. "failed"
+        # removes them from BD:Need Locations, which selects on pending or
+        # blank, so they were not retried -- they were dropped. Nothing was
+        # attempted against them, so there is no verdict to record: left
+        # pending, the next sweep picks them up, which is the retry.
+        urls, unreached = [], 0
         for subtask in subtasks:
-            if subtask.get("status") == "failed":
-                urls.extend((subtask.get("payload") or {}).get("urls", []))
+            if subtask.get("status") != "failed":
+                continue
+            if subtask.get("unreached"):
+                unreached += 1
+                continue
+            urls.extend((subtask.get("payload") or {}).get("urls", []))
+        if unreached:
+            _logger.warning(
+                f"LocationUpdateManager: {unreached} batch(es) never ran (task stalled); "
+                f"documents left pending, no status recorded")
         if not urls:
             return
         _logger.error(f"LocationUpdateManager: marking {len(urls)} doc(s) from failed batches as failed")

@@ -303,5 +303,71 @@ class TestRateLimitedSubtask(unittest.TestCase):
             m.execute_subtask(self.subtask())
 
 
+class TestFailedBatches(unittest.TestCase):
+    """What a failed batch says about its documents.
+
+    A batch that ran and failed is a verdict about those documents. A batch
+    the stall expiry failed never ran, so it is a statement about the task's
+    clock and says nothing about them -- and "failed" would drop them out of
+    BD:Need Locations, which selects on pending or blank.
+    """
+
+    def make(self, urls=("u1", "u2")):
+        db = FakeDB({u: i for i, u in enumerate(urls, 1)}, {})
+        return make_manager(db, FakeFinder({})), db
+
+    def batch(self, urls, status="failed", unreached=False, **payload):
+        subtask = {"status": status, "payload": dict(payload, urls=list(urls))}
+        if unreached:
+            subtask["unreached"] = True
+        return subtask
+
+    def test_a_batch_that_ran_and_failed_marks_its_documents(self):
+        m, db = self.make()
+        m._mark_failed_batches([self.batch(["u1", "u2"])])
+        self.assertEqual(db.statuses, {"u1": "failed", "u2": "failed"})
+
+    def test_a_batch_that_never_ran_leaves_its_documents_alone(self):
+        """The 2027-01-01 case: 4 unreached batches marked 40 docs failed."""
+        m, db = self.make()
+        m._mark_failed_batches([self.batch(["u1", "u2"], unreached=True)])
+        self.assertEqual(db.statuses, {},
+                         "an unreached batch must record no status at all")
+
+    def test_a_mixed_task_marks_only_what_actually_ran(self):
+        m, db = self.make(urls=("u1", "u2", "u3", "u4"))
+        m._mark_failed_batches([
+            self.batch(["u1", "u2"], unreached=True),
+            self.batch(["u3", "u4"]),
+        ])
+        self.assertEqual(db.statuses, {"u3": "failed", "u4": "failed"})
+
+    def test_a_completed_batch_is_not_marked(self):
+        m, db = self.make()
+        m._mark_failed_batches([self.batch(["u1"], status="completed")])
+        self.assertEqual(db.statuses, {})
+
+    def test_unreached_batches_are_reported(self):
+        m, _ = self.make()
+        with patch("birddog.locations.manager._logger") as logger:
+            m._mark_failed_batches([self.batch(["u1"], unreached=True)])
+        self.assertIn("never ran", logger.warning.call_args.args[0])
+        logger.error.assert_not_called()
+
+    def test_the_summary_counts_unreached_apart_from_failed(self):
+        m, _ = self.make()
+        subtasks = [
+            self.batch(["u1"], unreached=True),
+            self.batch(["u2"]),
+            self.batch(["u3"], status="cancelled"),
+        ]
+        with patch("birddog.locations.manager._logger") as logger:
+            m._log_task_summary("LOS_x", subtasks, None, False)
+        line = logger.info.call_args.args[0]
+        self.assertIn("1 failed", line)
+        self.assertIn("1 cancelled", line)
+        self.assertIn("1 never ran", line)
+
+
 if __name__ == "__main__":
     unittest.main()
