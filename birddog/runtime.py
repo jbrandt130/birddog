@@ -332,11 +332,18 @@ class SignificanceSweepManager(HeartbeatManager):
 _KILL_THRESHOLD_PATH = "resources/kill_thresholds.json"
 
 class KillSwitch(HeartbeatManager):
-    # Also the service log's flush cadence: load_logs() writes whatever is
-    # buffered before it reads, and this is the only caller that runs
-    # unattended, so the interval bounds how long a row can sit unwritten.
-    # One minute divides the shortest threshold window (5 min), so a missed
-    # flush can never hide more than a fifth of that window.
+    """Pauses the runtime when a watched service's call rate runs away.
+
+    Windows are read from the service logger's rate history, counted as the
+    calls happen, so a check of any window length costs no query. The history
+    holds whole minutes, so this interval is also its resolution; 60s divides
+    the shortest configured window (5 min) five ways.
+
+    It is also the service log's flush cadence. The flush used to be a side
+    effect of querying the log here; with the query gone, heartbeat() flushes
+    explicitly, and this interval bounds how long a row can sit unwritten.
+    """
+
     _HEARTBEAT_INTERVAL             = 60 # seconds
 
     def __init__(self, runtime):
@@ -344,33 +351,67 @@ class KillSwitch(HeartbeatManager):
         with open(_KILL_THRESHOLD_PATH, encoding="utf8") as file:
             _logger.info(f"KillSwitch: loading thresholds from {_KILL_THRESHOLD_PATH}")
             self._kill_thresholds = json.loads(file.read())
+        # so a window configured longer than the history's default cannot
+        # silently read short. Guarded because this is the first thing to
+        # build the logger singleton, and the runtime should still come up if
+        # that fails; the default span already covers the configured windows.
+        try:
+            longest = max((timedelta(**spec["timedelta"]).total_seconds() / 60.
+                           for spec in self._kill_thresholds), default=0)
+            ServiceLogger.get_logger().rate_history.ensure_span(longest)
+        except Exception:
+            _logger.exception("KillSwitch: could not size the rate history")
         super().__init__(interval=KillSwitch._HEARTBEAT_INTERVAL)
+
+    def rearm(self):
+        """Forget the rate history.
+
+        Called when the runtime is unpaused. A long window outlives its own
+        cause: six hours of elevated minutes are still in the history after
+        the cause is fixed, so without this the next heartbeat pauses again
+        and the runtime cannot be resumed until the window rolls off. The
+        short windows refill within minutes and keep covering bursts.
+        """
+        _logger.info("KillSwitch: clearing rate history")
+        ServiceLogger.get_logger().rate_history.clear()
 
     def _trigger(self, resource, metric, threshold, value):
         _logger.info(f"KillSwitch trigger(resource={resource}, metric={metric}, threshold={threshold}, value={value})")
         self._runtime.pause()
 
+    def _check(self, limit_spec):
+        """Evaluate one window. Returns True when it triggered."""
+        window_minutes = timedelta(**limit_spec["timedelta"]).total_seconds() / 60.
+        totals = ServiceLogger.get_logger().rate_history.totals(window_minutes)
+        for limit in limit_spec["limits"]:
+            resource, metric = limit["resource"], limit["metric"]
+            count, size = totals.get(resource, (0, 0))
+            if metric == "count_per_minute":
+                value = int(count / window_minutes)
+            elif metric == "size_per_minute":
+                value = int(size / window_minutes)
+            else:
+                raise ValueError(f"unknown metric {metric!r}")
+            if value >= limit["threshold"]:
+                self._trigger(resource, metric, limit["threshold"], value)
+                return True
+        return False
+
     def heartbeat(self):
-        #_logger.info("KillSwitch heartbeat...")
-        now = datetime.now(UTC)
+        # each step is guarded on its own: this runs unattended and is the
+        # last line of defence, so one malformed spec or unknown metric must
+        # disable only itself, never the checks around it
+        try:
+            ServiceLogger.get_logger().flush()
+        except Exception:
+            _logger.exception("KillSwitch: could not flush the service log")
         for limit_spec in self._kill_thresholds:
-            delta = timedelta(**limit_spec["timedelta"])
-            df = ServiceLogger.get_logger().load_logs(now - delta, now)
-            if not df.empty:
-                summary = ServiceLogger.summarize_service_usage(
-                    df,
-                    by="resource",
-                    sample_interval_minutes=delta.total_seconds() / 60.)
-                for limit in limit_spec["limits"]:
-                    resource = limit["resource"]
-                    threshold = limit["threshold"]
-                    metric = limit["metric"]
-                    stat = summary.loc[summary["resource"].eq(resource), metric]
-                    value = int(stat.iloc[0]) if not stat.empty else 0
-                    #_logger.info(f'killswitch: resource={resource}, metric={metric}, value={value}')
-                    if value >= threshold:
-                        self._trigger(resource, metric, threshold, value)
-                        return
+            try:
+                if self._check(limit_spec):
+                    return
+            except Exception:
+                _logger.exception(
+                    f"KillSwitch: skipping a threshold check that failed: {limit_spec}")
 
 
 # ----------------------------------------------------------------------------
@@ -541,6 +582,10 @@ class Runtime:
                 self._housekeeping_manager.release()
             if self._significance_manager:
                 self._significance_manager.release()
+            # cleared before the state goes back to running, so that once
+            # pause() can take effect again there is no stale history left for
+            # a heartbeat to act on
+            self._killswitch.rearm()
             self._state = "running"
 
     def lookup_by_title(self, title):

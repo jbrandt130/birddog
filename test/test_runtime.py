@@ -1,10 +1,13 @@
 import json
 import os
 import tempfile
+import time
 import unittest
+from datetime import timedelta
 from unittest import mock
 
-from birddog.runtime import PageUpdateManager, Runtime
+from birddog.log import ServiceLogger, _RateHistory
+from birddog.runtime import KillSwitch, PageUpdateManager, Runtime
 from birddog.store import SQLiteKeyValueStore
 from birddog.pending_updates import PendingPageUpdates
 
@@ -219,6 +222,193 @@ class RuntimeDatabaseUpdateStatusTests(unittest.TestCase):
         runtime._database_update_manager.cancel.assert_not_called()
         runtime.cancel_update("DBU_1")
         runtime._database_update_manager.cancel.assert_called_once_with("DBU_1")
+
+
+class _KillSwitchRuntime:
+    """Just the part of Runtime the KillSwitch touches."""
+
+    def __init__(self):
+        self.pauses = 0
+
+    def pause(self):
+        self.pauses += 1
+
+
+class _StubServiceLogger:
+    """Stands in for the process-wide logger singleton.
+
+    load_logs() raises: the KillSwitch must not query the log any more, and a
+    queried 6h window measured 1,648 RCU per evaluation, so a regression that
+    reintroduced the query would be expensive and silent.
+    """
+
+    def __init__(self, flush_error=None):
+        self._rate_history = _RateHistory()
+        self.flushes = 0
+        self._flush_error = flush_error
+
+    @property
+    def rate_history(self):
+        return self._rate_history
+
+    def flush(self):
+        self.flushes += 1
+        if self._flush_error:
+            raise self._flush_error
+
+    def load_logs(self, *args, **kwargs):
+        raise AssertionError("the KillSwitch must not query the service log")
+
+
+class KillSwitchTests(unittest.TestCase):
+    def setUp(self):
+        self.stub = _StubServiceLogger()
+        previous = ServiceLogger._logger
+        ServiceLogger._logger = self.stub
+        self.addCleanup(lambda: setattr(ServiceLogger, "_logger", previous))
+        self.runtime = _KillSwitchRuntime()
+        self.now = time.time()
+
+    def _switch(self, thresholds=None, flush_error=None):
+        if flush_error is not None:
+            self.stub._flush_error = flush_error
+        switch = KillSwitch(self.runtime)
+        if thresholds is not None:
+            switch._kill_thresholds = thresholds
+        return switch
+
+    def _spec(self, minutes, resource, metric, threshold):
+        return {"timedelta": {"minutes": minutes},
+                "limits": [{"resource": resource, "metric": metric, "threshold": threshold}]}
+
+    def _record(self, resource, per_minute, minutes, size=0, end_offset=0):
+        """Fill `minutes` whole minutes at `per_minute` calls each."""
+        for m in range(minutes):
+            at = self.now - (minutes - 1 - m + end_offset) * 60
+            for _ in range(per_minute):
+                self.stub.rate_history.record(resource, size, now=at)
+
+    # -- one rule, both jobs ------------------------------------------------
+
+    def test_a_burst_trips_a_short_window_before_the_window_fills(self):
+        # the reason the KillSwitch exists: a catastrophic burst must be
+        # caught on accumulated volume, not after the window has filled
+        self._record("KVStore", 25000, 1)
+        switch = self._switch([self._spec(5, "KVStore", "count_per_minute", 5000)])
+        switch.heartbeat()
+        self.assertEqual(self.runtime.pauses, 1)
+
+    def test_the_same_burst_does_not_trip_the_long_window(self):
+        # one minute at 25,000 is 69/min averaged over 6h, far under 600
+        self._record("KVStore", 25000, 1)
+        switch = self._switch([self._spec(360, "KVStore", "count_per_minute", 600)])
+        switch.heartbeat()
+        self.assertEqual(self.runtime.pauses, 0,
+                         "a burst must not trip a window it cannot fill")
+
+    def test_the_december_rate_trips_the_long_window(self):
+        # measured: 921-937 KVStore calls/min, flat across three days, which
+        # sat at 18% of the 5,000 burst threshold and was never caught
+        self._record("KVStore", 930, 360)
+        burst = self._spec(5, "KVStore", "count_per_minute", 5000)
+        long = self._spec(360, "KVStore", "count_per_minute", 600)
+        switch = self._switch([burst, long])
+        switch.heartbeat()
+        self.assertEqual(self.runtime.pauses, 1)
+
+    def test_a_rate_under_the_long_threshold_is_left_alone(self):
+        # the worst legitimate 6h span measured was 223/min
+        self._record("KVStore", 223, 360)
+        switch = self._switch([self._spec(360, "KVStore", "count_per_minute", 600)])
+        switch.heartbeat()
+        self.assertEqual(self.runtime.pauses, 0)
+
+    def test_size_is_metered_as_well_as_count(self):
+        self._record("GoogleCloudTranslate", 1, 360, size=30000)
+        switch = self._switch(
+            [self._spec(360, "GoogleCloudTranslate", "size_per_minute", 20000)])
+        switch.heartbeat()
+        self.assertEqual(self.runtime.pauses, 1)
+
+    # -- bullet proof -------------------------------------------------------
+
+    def test_a_failing_check_does_not_disable_the_ones_after_it(self):
+        broken = {"timedelta": {"minutes": 5},
+                  "limits": [{"resource": "KVStore", "metric": "not_a_metric",
+                              "threshold": 1}]}
+        self._record("KVStore", 25000, 1)
+        switch = self._switch([broken, self._spec(5, "KVStore", "count_per_minute", 5000)])
+        switch.heartbeat()
+        self.assertEqual(self.runtime.pauses, 1,
+                         "a bad spec must disable only itself")
+
+    def test_a_malformed_spec_does_not_crash_the_heartbeat(self):
+        switch = self._switch([{"nonsense": True}])
+        switch.heartbeat()  # must not raise
+        self.assertEqual(self.runtime.pauses, 0)
+
+    def test_a_flush_failure_does_not_stop_the_checks(self):
+        self._record("KVStore", 25000, 1)
+        switch = self._switch([self._spec(5, "KVStore", "count_per_minute", 5000)],
+                              flush_error=RuntimeError("dynamodb down"))
+        switch.heartbeat()
+        self.assertEqual(self.runtime.pauses, 1,
+                         "the thresholds must be evaluated whether or not the flush worked")
+
+    # -- the flush and the query --------------------------------------------
+
+    def test_the_heartbeat_flushes_the_service_log(self):
+        # the flush used to be a side effect of querying the log here
+        switch = self._switch([])
+        switch.heartbeat()
+        self.assertEqual(self.stub.flushes, 1)
+
+    def test_the_heartbeat_issues_no_log_query(self):
+        self._record("KVStore", 100, 10)
+        switch = self._switch()  # the real configured thresholds
+        switch.heartbeat()       # _StubServiceLogger.load_logs would raise
+        self.assertEqual(self.runtime.pauses, 0)
+
+    # -- rearm --------------------------------------------------------------
+
+    def test_rearm_clears_the_history(self):
+        self._record("KVStore", 930, 360)
+        switch = self._switch([self._spec(360, "KVStore", "count_per_minute", 600)])
+        switch.rearm()
+        switch.heartbeat()
+        self.assertEqual(self.runtime.pauses, 0,
+                         "a cleared history must let the runtime run again")
+
+    def test_unpausing_the_runtime_rearms_the_switch(self):
+        """Without this the runtime cannot be resumed until the window rolls off.
+
+        unpause() puts the state back to running; a 6h window still holding
+        six hours of elevated minutes would pause it again on the next beat.
+        """
+        class _Recorder:
+            def __init__(self): self.rearms = 0
+            def rearm(self): self.rearms += 1
+
+        runtime = Runtime.__new__(Runtime)
+        runtime._state = "paused"
+        runtime._update_manager = mock.Mock()
+        runtime._translation_manager = mock.Mock()
+        for name in ("_database_update_manager", "_location_update_manager",
+                     "_commons_doc_tracker", "_wikisource_doc_tracker",
+                     "_ftp_manager", "_housekeeping_manager", "_significance_manager"):
+            setattr(runtime, name, None)
+        runtime._killswitch = _Recorder()
+
+        runtime.unpause()
+
+        self.assertEqual(runtime._killswitch.rearms, 1)
+        self.assertEqual(runtime._state, "running")
+
+    def test_the_configured_span_is_long_enough_for_every_window(self):
+        switch = self._switch()
+        longest = max(timedelta(**spec["timedelta"]).total_seconds() / 60.
+                      for spec in switch._kill_thresholds)
+        self.assertGreaterEqual(self.stub.rate_history._max_minutes, longest)
 
 
 if __name__ == "__main__":

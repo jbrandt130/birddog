@@ -42,16 +42,6 @@
         },
         "limits": [
             {
-                "resource": "StringQueue",
-                "metric": "count_per_minute",
-                "threshold": 5000
-            },
-            {
-                "resource": "KVStore",
-                "metric": "count_per_minute",
-                "threshold": 5000
-            },
-            {
                 "resource": "DummyTranslator",
                 "metric": "size_per_minute",
                 "threshold": 5000
@@ -70,6 +60,23 @@
                 "resource": "GoogleCloudTranslate",
                 "metric": "count_per_minute",
                 "threshold": 1000
+            }
+        ]
+    },
+    {
+        "timedelta": {
+            "hours": 6
+        },
+        "limits": [
+            {
+                "resource": "KVStore",
+                "metric": "count_per_minute",
+                "threshold": 600
+            },
+            {
+                "resource": "GoogleCloudTranslate",
+                "metric": "size_per_minute",
+                "threshold": 20000
             }
         ]
     }

@@ -417,6 +417,72 @@ class _ServiceLogBuffer:
             return len(self._rows)
 
 
+# Sized from the longest configured KillSwitch window; ensure_span() raises it
+# if a window is configured longer, so a window can never silently read short.
+_RATE_HISTORY_MINUTES = 6 * 60
+
+class _RateHistory:
+    """Per-minute service-call counts, for the KillSwitch's threshold windows.
+
+    Counted as the calls happen rather than read back out of the log. A
+    queried 6-hour window measured 96,305 rows and 1,648 RCU per evaluation,
+    which at a 60s heartbeat is about 16x the KillSwitch's entire former read
+    load every minute; counted here a window of any length costs nothing.
+
+    Totals cover whole minutes and absent minutes count as zero, which is what
+    the queried version did and is what lets one rule serve both jobs: a burst
+    trips a short window as soon as threshold x window_minutes calls land, so
+    a 10x burst fires in about a tenth of the window, while no burst can trip
+    a 6-hour window, needing threshold x 360 to accumulate.
+
+    This counts one process's calls. The runtime is one worker (start_runtime_once
+    runs per worker, and each would carry its own KillSwitch and pause only its
+    own runtime), so this is every call the runtime it guards makes.
+    """
+
+    def __init__(self, max_minutes=_RATE_HISTORY_MINUTES):
+        self._max_minutes = int(max_minutes)
+        # minute (epoch minutes) -> {resource: [count, size]}
+        self._minutes = {}
+        self._lock = threading.Lock()
+
+    def ensure_span(self, minutes):
+        """Keep at least `minutes` of history, never less than already kept."""
+        with self._lock:
+            self._max_minutes = max(self._max_minutes, int(minutes))
+
+    def record(self, resource, size, now=None):
+        """Count one call. Called on every service call, so it stays cheap."""
+        minute = int((time.time() if now is None else now) // 60)
+        with self._lock:
+            entry = self._minutes.setdefault(minute, {}).get(resource)
+            if entry is None:
+                self._minutes[minute][resource] = [1, int(size or 0)]
+            else:
+                entry[0] += 1
+                entry[1] += int(size or 0)
+            cutoff = minute - self._max_minutes + 1
+            for stale in [m for m in self._minutes if m < cutoff]:
+                del self._minutes[stale]
+
+    def totals(self, minutes, now=None):
+        """{resource: (count, size)} over the last `minutes` minutes."""
+        cutoff = int((time.time() if now is None else now) // 60) - int(minutes) + 1
+        totals = {}
+        with self._lock:
+            for minute, bucket in self._minutes.items():
+                if minute < cutoff:
+                    continue
+                for resource, (count, size) in bucket.items():
+                    have = totals.get(resource, (0, 0))
+                    totals[resource] = (have[0] + count, have[1] + size)
+        return totals
+
+    def clear(self):
+        """Forget everything. See KillSwitch.rearm() for why."""
+        with self._lock:
+            self._minutes.clear()
+
 class ServiceLogger:
     """Records one row per service call, buffered and written in batches.
 
@@ -430,6 +496,12 @@ class ServiceLogger:
 
     def __init__(self):
         self._buffer = _ServiceLogBuffer()
+        self._rate_history = _RateHistory()
+
+    @property
+    def rate_history(self):
+        """Per-minute call counts the KillSwitch reads its windows from."""
+        return self._rate_history
 
     @staticmethod
     def get_logger():
@@ -447,8 +519,11 @@ class ServiceLogger:
           - duration: seconds (float), stored as milliseconds (int)
 
         The row is buffered, not written; it goes out on the next flush --
-        a bound in the buffer, or any read of the log (see flush()).
+        a bound in the buffer, or any read of the log (see flush()). The call
+        is also counted in rate_history, which the KillSwitch reads instead of
+        querying the log back.
         """
+        self._rate_history.record(resource, size)
         if self._buffer.add(self._row(resource, method, path, size, duration)):
             self.flush()
 

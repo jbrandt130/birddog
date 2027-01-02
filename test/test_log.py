@@ -21,6 +21,7 @@ from birddog.log import (
     SQLLiteServiceLogger,
     ServiceLogger,
     _ServiceLogBuffer,
+    _RateHistory,
     _LOG_TTL_ATTRIBUTE,
 )
 
@@ -68,6 +69,7 @@ def _logger_with(table):
     log._table = table
     log._lock = threading.Lock()
     log._buffer = _ServiceLogBuffer()
+    log._rate_history = _RateHistory()
     return log
 
 
@@ -269,10 +271,102 @@ class SQLiteServiceLoggerBufferingTests(unittest.TestCase):
         self.assertEqual(self._rows_on_disk(), 3)
 
 
+class RateHistoryTests(unittest.TestCase):
+    """Per-minute counts the KillSwitch reads its windows from."""
+
+    def setUp(self):
+        self.history = _RateHistory()
+        self.now = time.time()
+
+    def _fill(self, resource, per_minute, minutes, size=0):
+        for m in range(minutes):
+            at = self.now - (minutes - 1 - m) * 60
+            for _ in range(per_minute):
+                self.history.record(resource, size, now=at)
+
+    def test_counts_and_sizes_accumulate(self):
+        self._fill("KVStore", 3, 1, size=10)
+        self.assertEqual(self.history.totals(5, now=self.now), {"KVStore": (3, 30)})
+
+    def test_resources_are_counted_separately(self):
+        self.history.record("KVStore", 1, now=self.now)
+        self.history.record("StringQueue", 2, now=self.now)
+        self.assertEqual(self.history.totals(5, now=self.now),
+                         {"KVStore": (1, 1), "StringQueue": (1, 2)})
+
+    def test_minutes_outside_the_window_are_excluded(self):
+        self.history.record("KVStore", 0, now=self.now - 600)   # 10 min ago
+        self.history.record("KVStore", 0, now=self.now)
+        self.assertEqual(self.history.totals(5, now=self.now)["KVStore"][0], 1)
+        self.assertEqual(self.history.totals(30, now=self.now)["KVStore"][0], 2)
+
+    def test_a_partial_window_reports_only_what_happened(self):
+        """Absent minutes count as zero.
+
+        This is what lets one rule serve both jobs: the long window cannot be
+        tripped by a burst, because the burst must supply the whole window's
+        worth of volume on its own.
+        """
+        self._fill("KVStore", 25000, 1)
+        count = self.history.totals(360, now=self.now)["KVStore"][0]
+        self.assertEqual(int(count / 360), 69)
+
+    def test_minutes_past_the_span_are_forgotten(self):
+        history = _RateHistory(max_minutes=5)
+        for m in range(20):
+            history.record("KVStore", 0, now=self.now + m * 60)
+        self.assertLessEqual(len(history._minutes), 5, "memory must stay bounded")
+        self.assertEqual(history.totals(5, now=self.now + 19 * 60)["KVStore"][0], 5)
+
+    def test_ensure_span_only_grows(self):
+        history = _RateHistory(max_minutes=60)
+        history.ensure_span(360)
+        self.assertEqual(history._max_minutes, 360)
+        history.ensure_span(5)
+        self.assertEqual(history._max_minutes, 360, "a shorter window must not shrink it")
+
+    def test_clear_empties_it(self):
+        self._fill("KVStore", 10, 3)
+        self.history.clear()
+        self.assertEqual(self.history.totals(360, now=self.now), {})
+
+    def test_an_unseen_resource_is_absent_rather_than_an_error(self):
+        self.assertEqual(self.history.totals(5, now=self.now).get("KVStore"), None)
+
+    def test_concurrent_records_are_not_lost(self):
+        # every service call lands here, from 32+ worker threads
+        def work():
+            for _ in range(500):
+                self.history.record("KVStore", 1, now=self.now)
+        threads = [threading.Thread(target=work) for _ in range(8)]
+        for thread in threads: thread.start()
+        for thread in threads: thread.join()
+        self.assertEqual(self.history.totals(5, now=self.now), {"KVStore": (4000, 4000)})
+
+
+class RateHistoryWiringTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.log = SQLLiteServiceLogger(db_path=os.path.join(tmp.name, "svc.db"))
+
+    def test_a_service_call_is_counted_as_it_happens(self):
+        """Counted on the shared base, so both backends feed the KillSwitch."""
+        self.log.log_service_call("KVStore", "get", "p", 40, 0.1)
+        self.log.log_service_call("KVStore", "get", "p", 60, 0.1)
+        self.assertEqual(self.log.rate_history.totals(5), {"KVStore": (2, 100)})
+
+    def test_counting_does_not_depend_on_the_row_being_written(self):
+        # the row is still buffered; the rate is readable regardless
+        self.log.log_service_call("KVStore", "get", "p", 10, 0.1)
+        self.assertEqual(len(self.log._buffer), 1)
+        self.assertEqual(self.log.rate_history.totals(5)["KVStore"][0], 1)
+
+
 class BackendParityTests(unittest.TestCase):
     def test_both_backends_share_the_buffering(self):
         for cls in (SQLLiteServiceLogger, DynamoDBServiceLogger):
-            for name in ("log_service_call", "flush"):
+            for name in ("log_service_call", "flush", "rate_history"):
                 self.assertIs(
                     getattr(cls, name), getattr(ServiceLogger, name),
                     f"{cls.__name__}.{name} must come from ServiceLogger so both "
